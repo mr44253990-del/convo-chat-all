@@ -2,6 +2,9 @@
 
 **ব্রাঞ্চ:** `feature/v7.1-admin-story` (অরিজিনাল রেপো `convo-chat-all`, বেস `convo-chat-v7/main` @ `a450326`)
 **প্ল্যান:** `convo-chat-v71-deep-research-plan.md` §৩, §৫, §৬, §৯, §১১ Phase B/D
+**কমিট:** `039ab4a` (Phase B) + `03b520a`, `765b402`, `3ac71e4` (কম্পাইল ফিক্স) — HEAD `3ac71e4`
+**Actions (গ্রিন):** run [46258791451](https://github.com/mr44253990-del/convo-chat-all/actions/runs/46258791451) — Validate ✓, presence Edge Function tests ✓, release-arm64 ✓ (৩টি কম্পাইল ফিক্সের পর; প্রথম রানে `ChatWindowInsets`/`IncomingShareHub`/`PostGallery` ইমপোর্ট ভুল ছিল)
+**APK (debug-signed প্রিভিউ — keystore সিক্রেট নেই বলে):** [Convo-Chat-v7.0.0-arm64-v8a-release.apk](https://github.com/mr44253990-del/convo-chat-all/actions/runs/46258791451) (Actions artifact `Convo-Chat-v7.0.0-arm64-v8a-release`, ৪৯,৬৪৬,৯৪১ বাইট ≈ ৪৭.৩ MB) — SHA-256: `43467df7a61cc320cafb75e686ee9f4702f4fdb3469f2a1b2ded9e6a934e7636` (CI-র `.sha256` ফাইল ও লোকাল `sha256sum` মিলেছে)
 
 ## যা করা হয়েছে
 
