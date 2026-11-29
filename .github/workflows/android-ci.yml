@@ -79,8 +79,9 @@ jobs:
 
       # The debug variant is disabled in this project (production-only), so
       # unit tests run against the release variant instead of testDebugUnitTest.
-      - name: Run Online Reels unit tests
-        run: ./gradlew --no-daemon :app:testReleaseUnitTest --tests "com.ebchat.reels.*"
+      # DIAGNOSTIC (Phase C): list the real unit-test task names first.
+      - name: List unit-test tasks
+        run: ./gradlew --no-daemon :app:tasks --all --group=verification 2>&1 | grep -iE "test|unit" | head -40
 
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
