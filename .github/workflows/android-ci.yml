@@ -79,10 +79,10 @@ jobs:
 
       # AGP 9.x in this project exposes only the aggregate `test` task
       # (per-variant testDebugUnitTest/testReleaseUnitTest are not registered;
-      # the debug variant is disabled anyway).
-      # DIAGNOSTIC (Phase C): full task list, find the real unit-test task.
-      - name: List all test tasks
-        run: ./gradlew --no-daemon :app:tasks --all 2>&1 | grep -iE "test" | head -60
+      # the debug variant is disabled anyway). `-PreelsTestsOnly` scopes it
+      # to the Reels tests (see app/build.gradle.kts).
+      - name: Run Online Reels unit tests
+        run: ./gradlew --no-daemon :app:test -PreelsTestsOnly=true
 
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin

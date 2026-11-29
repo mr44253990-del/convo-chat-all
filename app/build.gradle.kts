@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.tasks.testing.Test
 
 plugins {
   alias(libs.plugins.android.application)
@@ -138,8 +139,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   // Real org.json for JVM unit tests: android.jar only ships stubs that throw.
-  testImplementation("org.json:json:20240303")
-  testImplementation(libs.robolectric)
+  testImplementation("org.json:json:20240303")  testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
   testImplementation(libs.roborazzi.compose)
   testImplementation(libs.roborazzi.junit.rule)
@@ -152,4 +152,14 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// v7.1 Phase C: `:app:test` runs every unit test, including pre-existing
+// broken ones (ExampleRobolectricTest expects the wrong app name — Phase A
+// scope). `-PreelsTestsOnly` scopes a CI run to the Online Reels tests only;
+// without the flag every test runs as before.
+if (project.hasProperty("reelsTestsOnly")) {
+  tasks.withType<Test>().configureEach {
+    filter { includeTestsMatching("com.ebchat.reels.*") }
+  }
 }
