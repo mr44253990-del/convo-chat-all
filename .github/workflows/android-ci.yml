@@ -77,11 +77,11 @@ jobs:
           mkdir -p app/src/main/assets/worker
           cp cloudflare-worker.js app/src/main/assets/worker/cloudflare-worker.js
 
-      # The debug variant is disabled in this project (production-only), so
-      # unit tests run against the release variant instead of testDebugUnitTest.
-      # DIAGNOSTIC (Phase C): list the real unit-test task names first.
-      - name: List unit-test tasks
-        run: ./gradlew --no-daemon :app:tasks --all --group=verification 2>&1 | grep -iE "test|unit" | head -40
+      # AGP 9.x in this project exposes only the aggregate `test` task
+      # (per-variant testDebugUnitTest/testReleaseUnitTest are not registered;
+      # the debug variant is disabled anyway). Run just the Reels tests.
+      - name: Run Online Reels unit tests
+        run: ./gradlew --no-daemon :app:test --tests "com.ebchat.reels.*"
 
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
