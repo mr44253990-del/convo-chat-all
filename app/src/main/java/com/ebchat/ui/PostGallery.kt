@@ -156,7 +156,7 @@ fun PostGalleryViewer(post: Post, images: List<String>, startIndex: Int, onDismi
                                         val pos = pressed[0].position
                                         if (centroidReady) {
                                             offset = ZoomPan.clampOffset(offset + (pos - previousCentroid), scale, viewportSize)
-                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
                                         }
                                         previousCentroid = pos
                                         previousDistance = 0f
