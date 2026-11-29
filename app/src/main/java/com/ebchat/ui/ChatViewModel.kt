@@ -201,6 +201,12 @@ data class UserNote(val text: String = "", val updatedAt: Long = 0L, val audioUr
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
+    /** Null-safe Firebase user lookup: FirebaseAuth.getInstance() throws when FirebaseApp was
+     * never initialised (no google-services.json). Every currentUser read in this class goes
+     * through here so offline mode degrades instead of crashing (F1/F3). */
+    private fun currentFirebaseUser() =
+        runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+
     private val sharedPrefs = application.getSharedPreferences("firechat_prefs", Context.MODE_PRIVATE)
     private val localUploadFiles = ConcurrentHashMap<String, String>()
 
@@ -286,7 +292,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Manual restore from the single backup file (Settings → Chat backup). */
     fun restoreTextBackupNow(onDone: (restored: Boolean, count: Int, reason: String) -> Unit) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return onDone(false, 0, "not signed in")
+        val uid = currentFirebaseUser()?.uid
+            ?: return onDone(false, 0, "not signed in")
         viewModelScope.launch(Dispatchers.IO) {
             val result = TextBackupManager.restoreLatest(getApplication(), uid)
             withContext(Dispatchers.Main) { onDone(result.restored, result.itemCount, result.reason) }
@@ -294,7 +301,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportTextBackup(onComplete: (TextBackupManager.Result) -> Unit = {}) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         viewModelScope.launch(Dispatchers.IO) {
             // A backup folder was just connected: bring its chats back first, then back up.
             if (TextBackupManager.consumePendingRestore(getApplication())) {
@@ -305,8 +312,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Offline Cache DB & Dao
-    private val appDb = AppDatabase.getDatabase(application)
+    // Offline Cache DB & Dao — a failed first open must not crash the launch: the cache
+    // falls back to a session-only in-memory database and the state below reports it (§1.5).
+    private val _isLocalCacheAvailable = MutableStateFlow(true)
+    val isLocalCacheAvailable: StateFlow<Boolean> = _isLocalCacheAvailable.asStateFlow()
+    private val appDb = AppDatabase.getDatabase(application).also {
+        _isLocalCacheAvailable.value = !AppDatabase.diskCacheFailed
+    }
     private val cacheDao = appDb.cacheDao()
 
     // Themes
@@ -577,7 +589,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.lastUsedAt }
     }.getOrDefault(emptyList())
     private fun rememberAccount(user:User){
-        val auth=FirebaseAuth.getInstance().currentUser?:return;val provider=if(auth.providerData.any{it.providerId=="google.com"})"google" else "password"
+        val auth=currentFirebaseUser()?:return;val provider=if(auth.providerData.any{it.providerId=="google.com"})"google" else "password"
         val item=RememberedAccount(user.uid,user.name,auth.email.orEmpty(),user.profileImageUrl,provider,System.currentTimeMillis(),0)
         val updated=(listOf(item)+_rememberedAccounts.value.filterNot{it.uid==item.uid}).take(8);_rememberedAccounts.value=updated
         val a=JSONArray();updated.forEach{a.put(JSONObject().put("uid",it.uid).put("name",it.name).put("email",it.email).put("photoUrl",it.photoUrl).put("provider",it.provider).put("lastUsedAt",it.lastUsedAt).put("unread",it.unread))};sharedPrefs.edit().putString("remembered_accounts",a.toString()).apply()
@@ -767,8 +779,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ChatPreferences.load(getApplication())
         checkFirebaseConfiguration()
-        listenFlagshipControl()
-        listenStorageRoutingConfig()
+        // Both listeners call FirebaseFirestore.getInstance() unguarded: without a Firebase
+        // config that throws and would kill the ViewModel (and the launch) — offline mode
+        // must keep running instead.
+        runCatching { listenFlagshipControl() }
+            .onFailure { Log.e("ChatViewModel", "Flagship config listener unavailable (offline mode)", it) }
+        runCatching { listenStorageRoutingConfig() }
+            .onFailure { Log.e("ChatViewModel", "Storage config listener unavailable (offline mode)", it) }
         registerNetworkCallback(application)
         // v7 wiring: once the Storage Worker URL is known, restore any
         // resumable upload that was interrupted by a process kill as PAUSED
@@ -812,7 +829,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * retry failed media uploads, so things written offline go out automatically.
      */
     private fun autoResendAfterReconnect() {
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val me = currentFirebaseUser()?.uid ?: return
         _outgoingUploads.value.filter { it.failed }.forEach { retryOutgoingUpload(it.id) }
         val recipient = _activeRecipientUser.value ?: return
         val states = _messageDeliveryStates.value
@@ -830,7 +847,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun selectRecipient(user: User?) {
         _activeRecipientUser.value = user
         if (user != null) {
-            val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+            val currentUid = currentFirebaseUser()?.uid
             if (currentUid != null) {
                 getDatabaseInstance().getReference("unread_counts")
                     .child(currentUid).child(user.uid).setValue(0)
@@ -914,7 +931,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _presenceDashboard.value = PresenceDashboard(message = "Save a presence API URL first")
             return
         }
-        val authUser = FirebaseAuth.getInstance().currentUser
+        val authUser = currentFirebaseUser()
         if (authUser == null) {
             _presenceDashboard.value = _presenceDashboard.value.copy(checking = false, message = "Sign in as admin to view users")
             return
@@ -1140,7 +1157,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Generates an image through the authenticated Worker; OVH credentials never enter this app. */
     fun generateAssistantImage(prompt: String, onResult: (File?, String) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onResult(null, "Please sign in again.")
+        val user = currentFirebaseUser() ?: return onResult(null, "Please sign in again.")
         val cleanPrompt = prompt.trim().take(1200)
         if (cleanPrompt.isBlank()) return onResult(null, "Describe the image first.")
         if (!PrivacyPreferences.settings.value.allowAiProcessing) return onResult(null, "AI processing is disabled in Privacy & Security.")
@@ -1186,7 +1203,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun askAssistant(prompt: String, memory: List<String>, onResult: (String) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onResult("Please sign in again.")
+        val user = currentFirebaseUser() ?: return onResult("Please sign in again.")
         if (!PrivacyPreferences.settings.value.allowAiProcessing) return onResult("AI processing is disabled in Privacy & Security. Enable it before sending private chat content to the assistant.")
         if (!_flagshipConfig.value.assistantEnabled) return onResult("Assistant is currently disabled by the admin.")
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
@@ -1219,7 +1236,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun askAssistantStreaming(prompt: String, memory: List<String>, onDelta: (String) -> Unit, onDone: (String?) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onDone("Please sign in again")
+        val user = currentFirebaseUser() ?: return onDone("Please sign in again")
         if (!PrivacyPreferences.settings.value.allowAiProcessing) return onDone("AI processing is disabled in Privacy & Security")
         if (!_flagshipConfig.value.assistantEnabled) return onDone("Assistant is disabled")
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
@@ -1259,7 +1276,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun workerSecurityPost(path: String, payload: JSONObject, onResult: (Boolean, JSONObject) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onResult(false, JSONObject().put("error", "Not signed in"))
+        val user = currentFirebaseUser() ?: return onResult(false, JSONObject().put("error", "Not signed in"))
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
             val token = tokenResult.token ?: return@addOnSuccessListener onResult(false, JSONObject().put("error", "Missing token"))
             viewModelScope.launch(Dispatchers.IO) {
@@ -1277,7 +1294,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncPresenceToWorker(active: Boolean = true, foreground: Boolean = true) {
-        if (FirebaseAuth.getInstance().currentUser == null) return
+        // Called from MainActivity.onStart: FirebaseAuth.getInstance() throws when
+        // FirebaseApp was never initialised (no google-services.json) — offline mode
+        // must skip the heartbeat instead of crashing the launch.
+        if (currentFirebaseUser() == null) return
         presenceWorkerPost(
             "/presence/heartbeat",
             JSONObject().put("active", active).put("foreground", foreground)
@@ -1300,7 +1320,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (!baseUrl.startsWith("https://", ignoreCase = true) || runCatching { Uri.parse(baseUrl).host.isNullOrBlank() }.getOrDefault(true)) {
             return onResult(false, JSONObject().put("error", "Save a valid HTTPS Presence Worker URL first"))
         }
-        val user = FirebaseAuth.getInstance().currentUser ?: return onResult(false, JSONObject().put("error", "Not signed in"))
+        val user = currentFirebaseUser() ?: return onResult(false, JSONObject().put("error", "Not signed in"))
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
             val token = tokenResult.token ?: return@addOnSuccessListener onResult(false, JSONObject().put("error", "Missing Firebase ID token"))
             viewModelScope.launch(Dispatchers.IO) {
@@ -1322,7 +1342,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun registerDeviceSession() {
-        val authUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val authUid = currentFirebaseUser()?.uid ?: return
         // Lets the admin see which Convo version every user runs (Admin → Users).
         FirebaseFirestore.getInstance().collection("users").document(authUid).update(mapOf(
             "appVersion" to BuildConfig.VERSION_NAME, "appVersionCode" to BuildConfig.VERSION_CODE.toLong(),
@@ -1361,7 +1381,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun logoutAllDevices(onComplete: (Boolean, String) -> Unit) = workerSecurityPost("/sessions/revoke-all", JSONObject()) { ok, json ->
         if (!ok && json.optBoolean("outdatedWorker")) {
             // Outdated Worker: fall back to the app-level sign-out signal every device listens to.
-            val uid = FirebaseAuth.getInstance().currentUser?.uid
+            val uid = currentFirebaseUser()?.uid
             if (uid != null) {
                 FirebaseFirestore.getInstance().collection("users").document(uid).update("forceLogoutAt", System.currentTimeMillis())
                     .addOnSuccessListener { onComplete(true, "Signed out on every device"); logout {} }
@@ -1465,7 +1485,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         bucketUpdates: String = "updates",
         onComplete: (Boolean, String) -> Unit
     ) {
-        val admin = FirebaseAuth.getInstance().currentUser
+        val admin = currentFirebaseUser()
         if (admin == null || !AdminAccess.isAdmin(admin)) {
             return onComplete(false, "Admin account required")
         }
@@ -1521,7 +1541,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testStorageRoutingConfig(workerUrl: String, onComplete: ((Boolean, String) -> Unit)? = null) {
-        val admin = FirebaseAuth.getInstance().currentUser
+        val admin = currentFirebaseUser()
         if (admin == null || !AdminAccess.isAdmin(admin)) {
             val message = "Admin account required"
             _storageSetupHealth.value = StorageSetupHealth(ok = false, message = message)
@@ -1677,7 +1697,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val ref = FirebaseFirestore.getInstance().collection("premium_requests").document(requestKey)
         val request = PremiumRequest(
             id = ref.id, userId = user.uid, userName = user.name,
-            userEmail = FirebaseAuth.getInstance().currentUser?.email.orEmpty(), userImageUrl = user.profileImageUrl,
+            userEmail = currentFirebaseUser()?.email.orEmpty(), userImageUrl = user.profileImageUrl,
             plan = normalizedPlan, paymentMethod = normalizedMethod, transactionId = cleanTx,
             paymentProofUrl = paymentProofUrl.takeIf { it.startsWith("https://") }.orEmpty(),
             amount = amount, status = "pending", createdAt = System.currentTimeMillis()
@@ -1690,7 +1710,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reviewPremiumRequest(request: PremiumRequest, approve: Boolean, note: String = "", onComplete: (Boolean) -> Unit = {}) {
-        val admin = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val admin = currentFirebaseUser() ?: return onComplete(false)
         if (!staffCan("premium")) return onComplete(false)
         val now = System.currentTimeMillis()
         val until = when (request.plan) {
@@ -1708,7 +1728,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun grantPremiumGift(userIds: List<String>, days: Int, onComplete: (Boolean) -> Unit = {}) {
-        val admin = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val admin = currentFirebaseUser() ?: return onComplete(false)
         if (!staffCan("premium") || days !in 1..365 || userIds.isEmpty()) return onComplete(false)
         val now = System.currentTimeMillis(); val firestore = FirebaseFirestore.getInstance(); val batch = firestore.batch()
         userIds.distinct().take(100).forEach { uid -> batch.update(firestore.collection("users").document(uid), mapOf("isPremium" to true, "premiumPlan" to "gift", "premiumUntil" to now + days * 86_400_000L, "premiumApprovedAt" to now, "premiumSource" to "admin_gift")) }
@@ -1716,7 +1736,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun revokePremium(uid: String, onComplete: (Boolean) -> Unit = {}) {
-        val admin = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val admin = currentFirebaseUser() ?: return onComplete(false)
         if (!staffCan("premium")) return onComplete(false)
         FirebaseFirestore.getInstance().collection("users").document(uid).update(mapOf("isPremium" to false, "premiumPlan" to "", "premiumUntil" to 0L, "premiumSource" to "revoked"))
             .addOnSuccessListener { createActivityNotification(uid, "premium_revoked", uid, "Your Premium access was cancelled by ADMIN RAKIB"); onComplete(true) }.addOnFailureListener { onComplete(false) }
@@ -1724,7 +1744,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Subscribe only to the signed-in user's own note and notes of known friends. */
     fun observeFriendNotes(uids: List<String>) {
-        val me = FirebaseAuth.getInstance().currentUser?.uid
+        val me = currentFirebaseUser()?.uid
         if (me.isNullOrBlank()) {
             noteListeners.values.forEach { it.remove() }
             noteListeners.clear()
@@ -1752,7 +1772,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Update a short-lived note stored separately so Firestore rules can enforce friend-only reads. */
     fun publishNote(text: String, audio: com.ebchat.data.AudioTrack? = null, onComplete: (Boolean) -> Unit = {}) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val user = currentFirebaseUser() ?: return onComplete(false)
         val clean = text.trim().take(80)
         val at = if (clean.isBlank()) 0L else System.currentTimeMillis()
         val ref = FirebaseFirestore.getInstance().collection("user_notes").document(user.uid)
@@ -1788,7 +1808,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun publishFlagshipConfig(config: FlagshipConfig, onComplete: (Boolean) -> Unit = {}) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val user = currentFirebaseUser() ?: return onComplete(false)
         if (!AdminAccess.isAdmin(user)) return onComplete(false)
         if (config.updateEnabled && !config.apkUrl.startsWith("https://")) return onComplete(false)
 
@@ -1820,7 +1840,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateFlagshipFields(fields: Map<String, Any>, onComplete: (Boolean) -> Unit = {}) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onComplete(false)
+        val user = currentFirebaseUser() ?: return onComplete(false)
         if (!AdminAccess.isAdmin(user)) return onComplete(false)
         val updates = fields + mapOf("updatedAt" to System.currentTimeMillis(), "updatedBy" to user.uid)
         // Sign-in methods must be readable BEFORE login: mirror them to a public doc.
@@ -2082,7 +2102,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Stores the verified number's hash on the signed-in profile so contacts can find this account. */
     fun savePhoneHash(e164: String, onDone: (Boolean) -> Unit = {}) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return onDone(false)
+        val uid = currentFirebaseUser()?.uid ?: return onDone(false)
         val hash = com.ebchat.ui.PhoneNumbers.hash(e164)
         if (hash.isBlank()) return onDone(false)
         FirebaseFirestore.getInstance().collection("users").document(uid)
@@ -2216,7 +2236,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         noteListeners.clear()
         _friendNotesState.value = emptyMap()
         try {
-            val uid = FirebaseAuth.getInstance().currentUser?.uid
+            val uid = currentFirebaseUser()?.uid
             if (uid != null) {
                 // Instantly set offline status in RTDB status node before signing out
                 getDatabaseInstance().getReference("status").child(uid)
@@ -2293,7 +2313,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (_accountBanned.value) return@addSnapshotListener
                 // Admin "Force logout": any session signed in before forceLogoutAt must sign out.
                 val forceAt = document.getLong("forceLogoutAt") ?: 0L
-                val signedInAt = FirebaseAuth.getInstance().currentUser?.metadata?.lastSignInTimestamp ?: 0L
+                val signedInAt = currentFirebaseUser()?.metadata?.lastSignInTimestamp ?: 0L
                 _forcedLogout.value = forceAt > 0L && signedInAt in 1 until forceAt
                 checkMfaGate(document.getBoolean("mfaEnabled") == true, document.getString("mfaMethod").orEmpty())
                 runCatching { document.toObject(User::class.java) }.getOrNull()?.let { parsed ->
@@ -2369,7 +2389,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun listenToUnreadCounts() {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         getDatabaseInstance().getReference("unread_counts").child(currentUid)
             .addValueEventListener(object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
@@ -2391,7 +2411,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun getCurrentUserOrFallback(): User? {
         val currentLocal = _currentUserState.value
         if (currentLocal != null) return currentLocal
-        val authUser = FirebaseAuth.getInstance().currentUser ?: return null
+        val authUser = currentFirebaseUser() ?: return null
         return User(
             uid = authUser.uid,
             name = authUser.displayName ?: authUser.email?.substringBefore("@") ?: "User",
@@ -2404,7 +2424,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Admin directory pages only the users screen; main-app friend/profile behavior is unchanged. */
     fun loadAdminUsersPage(reset: Boolean = false) {
-        val signedIn = FirebaseAuth.getInstance().currentUser
+        val signedIn = currentFirebaseUser()
         val allowed = AdminAccess.isAdmin(signedIn) || staffCan("users")
         if (!allowed) return
         if (reset) {
@@ -2451,7 +2471,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadAllUsers() {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         FirebaseFirestore.getInstance().collection("users")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -2515,7 +2535,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchUsers(query: String) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+        val currentUid = currentFirebaseUser()?.uid ?: ""
         val myBlocked = _currentUserState.value?.blockedUsers ?: emptyList()
         val allowedUsers = _usersState.value.filter { user ->
             !myBlocked.contains(user.uid) && !user.blockedUsers.contains(currentUid) && isUserDiscoverable(user, currentUid)
@@ -2729,7 +2749,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
         _usersState.value = sortedUsers
 
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+        val currentUid = currentFirebaseUser()?.uid ?: ""
         val myBlocked = _currentUserState.value?.blockedUsers ?: emptyList()
         _filteredUsersState.value = sortedUsers.filter { user ->
             !myBlocked.contains(user.uid) && !user.blockedUsers.contains(currentUid)
@@ -2784,7 +2804,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val config = _storageRoutingConfig.value
         if (config.provider.equals("supabase", true) && config.supabaseUrl.isNotBlank() && publicUrl.startsWith("${config.supabaseUrl.trimEnd('/')}/storage/v1/object/public/")) {
             return try {
-                val user = FirebaseAuth.getInstance().currentUser ?: return false
+                val user = currentFirebaseUser() ?: return false
                 val token = runBlocking(Dispatchers.IO) { Tasks.await(user.getIdToken(false)).token } ?: return false
                 val payload = JSONObject().put("url", publicUrl).toString()
                 val request = Request.Builder()
@@ -2817,7 +2837,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // Chat Message Streams
     fun startListeningToChat(recipientUid: String) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         stopListeningToChat()
 
         val sortedUids = listOf(currentUid, recipientUid).sorted()
@@ -3003,7 +3023,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // incoming messages stopped appearing until the chat was reopened.
     private val chatScreenRefs = HashMap<String, Int>()
     private fun chatIdWith(recipientUid: String): String? {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return null
+        val uid = currentFirebaseUser()?.uid ?: return null
         return listOf(uid, recipientUid).sorted().joinToString("_")
     }
 
@@ -3037,7 +3057,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 getDatabaseInstance().getReference("chats").child(chatId).child("messages").removeEventListener(it)
             }
             activeReceiptListener?.let {
-                val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                val uid = currentFirebaseUser()?.uid.orEmpty()
                 getDatabaseInstance().getReference("delivery_receipts").child(uid).child(chatId).removeEventListener(it)
             }
         }
@@ -3059,7 +3079,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTypingState(isTyping: Boolean) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val chatId = activeChatId ?: return
         val ref = getDatabaseInstance().getReference("typing").child(chatId).child(currentUid)
         if (isTyping && !PrivacyPreferences.settings.value.showTypingStatus) {
@@ -3077,7 +3097,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Writes a separate, short-lived voice-recording signal so recipients can distinguish
      * a voice note from ordinary typing. The message schema remains unchanged. */
     fun setVoiceRecordingState(isRecording: Boolean) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val chatId = activeChatId ?: return
         val ref = getDatabaseInstance().getReference("voiceRecording").child(chatId).child(currentUid)
         if (isRecording) {
@@ -3090,7 +3110,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Publishes live attachment progress under an ephemeral RTDB path. */
     fun setFileUploadState(fileName: String, percent: Int, etaSeconds: Long, active: Boolean) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val chatId = activeChatId ?: return
         val ref = getDatabaseInstance().getReference("uploads").child(chatId).child(currentUid)
         if (active) {
@@ -3384,7 +3404,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // Global in-app incoming message notifications (For chats other than the active screen)
     fun listenForInAppNotifications() {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val notifRef = getDatabaseInstance().getReference("notifications").child(currentUid)
 
         globalNotificationListener = notifRef.addValueEventListener(object : ValueEventListener {
@@ -3619,7 +3639,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun requestOpenActivityCenter() { _openActivityCenterSignal.value = System.currentTimeMillis() }
 
     fun markAllActivityRead() {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         viewModelScope.launch(Dispatchers.IO) { cacheDao.markAllNotificationsRead(uid) }
     }
 
@@ -3677,13 +3697,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelFriendRequest(targetUid: String, onComplete: (Boolean) -> Unit = {}) {
-        val myUid = FirebaseAuth.getInstance().currentUser?.uid ?: return onComplete(false)
+        val myUid = currentFirebaseUser()?.uid ?: return onComplete(false)
         FirebaseFirestore.getInstance().collection("friend_requests").document("${myUid}_${targetUid}")
             .delete().addOnSuccessListener { onComplete(true) }.addOnFailureListener { onComplete(false) }
     }
 
     fun respondToFriendRequest(request: FriendRequest, accept: Boolean) {
-        val myUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val myUid = currentFirebaseUser()?.uid ?: return
         val firestore = FirebaseFirestore.getInstance()
         if (accept) {
             val batch = firestore.batch()
@@ -3702,7 +3722,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun respondToMessageRequest(request: MessageRequest, accept: Boolean) {
-        val myUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val myUid = currentFirebaseUser()?.uid ?: return
         val ref = FirebaseFirestore.getInstance().collection("message_requests").document(request.id)
         if (!accept) {
             ref.delete()
@@ -4091,7 +4111,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun editMessage(recipientUid: String, messageId: String, newText: String) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val sortedUids = listOf(currentUid, recipientUid).sorted()
         val chatId = "${sortedUids[0]}_${sortedUids[1]}"
 
@@ -4145,7 +4165,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteMessage(recipientUid: String, messageId: String) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val sortedUids = listOf(currentUid, recipientUid).sorted()
         val chatId = "${sortedUids[0]}_${sortedUids[1]}"
 
@@ -4178,7 +4198,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Delete for everyone (v7): clears the body/media, keeps a "deleted" placeholder. */
     fun deleteMessageForEveryone(recipientUid: String, message: Message) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val deleted = MessageActions.applyDeleteForEveryone(message, System.currentTimeMillis(), currentUid) ?: return
         updateMessage(deleted, recipientUid)
         if (CloudMessageStore.enabled.value) {
@@ -4195,7 +4215,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** View-once opened (v7): strips the media URL from the stored message BEFORE the viewer shows it. */
     fun markViewOnceOpened(recipientUid: String, message: Message): Message? {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return null
+        val currentUid = currentFirebaseUser()?.uid ?: return null
         val opened = MessageActions.markViewOnceOpened(message, System.currentTimeMillis()) ?: return null
         updateMessage(opened, recipientUid)
         return opened
@@ -4226,7 +4246,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private suspend fun currentIdToken(): String? {
-        val user = FirebaseAuth.getInstance().currentUser ?: return null
+        val user = currentFirebaseUser() ?: return null
         return runCatching {
             withContext(Dispatchers.IO) { Tasks.await(user.getIdToken(false)) }.token
         }.getOrNull()
@@ -4318,7 +4338,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun playLikeSound() = LikeSound.play(getApplication())
 
     fun addReaction(recipientUid: String, messageId: String, reaction: String) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         playLikeSound()
         val sortedUids = listOf(currentUid, recipientUid).sorted()
         val chatId = "${sortedUids[0]}_${sortedUids[1]}"
@@ -4360,7 +4380,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         onSuccess: () -> Unit,
         onFailure: (String) -> Unit
     ) {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val currentUid = currentFirebaseUser()?.uid ?: return
         val userRef = FirebaseFirestore.getInstance().collection("users").document(currentUid)
 
         val updates = mutableMapOf<String, Any>(
@@ -4415,7 +4435,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // Block/Unblock users
     fun blockUser(targetUid: String, onSuccess: () -> Unit) {
         try {
-            val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+            val currentUid = currentFirebaseUser()?.uid ?: return
             val userRef = FirebaseFirestore.getInstance().collection("users").document(currentUid)
 
             val currentBlocked = _currentUserState.value?.blockedUsers?.toMutableList() ?: mutableListOf()
@@ -4439,7 +4459,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unblockUser(targetUid: String, onSuccess: () -> Unit) {
         try {
-            val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+            val currentUid = currentFirebaseUser()?.uid ?: return
             val userRef = FirebaseFirestore.getInstance().collection("users").document(currentUid)
 
             val currentBlocked = _currentUserState.value?.blockedUsers?.toMutableList() ?: mutableListOf()
@@ -4497,7 +4517,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (config.supabaseUrl.isBlank()) return onFailure("Supabase Project URL is missing in Admin Settings")
         if (config.storageWorkerUrl.isBlank()) return onFailure("Storage Worker URL is missing in Admin Settings")
         val safeBucket = canonicalStorageBucket(bucket, config) ?: return onFailure("Unsupported storage bucket: $bucket")
-        val user = FirebaseAuth.getInstance().currentUser ?: return onFailure("Please sign in again")
+        val user = currentFirebaseUser() ?: return onFailure("Please sign in again")
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
             val token = tokenResult.token
             if (token.isNullOrBlank()) return@addOnSuccessListener onFailure("Could not authenticate upload")
@@ -4570,7 +4590,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        val user = FirebaseAuth.getInstance().currentUser ?: return onFailure("Please sign in again")
+        val user = currentFirebaseUser() ?: return onFailure("Please sign in again")
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
             val idToken = tokenResult.token ?: return@addOnSuccessListener onFailure("Could not authenticate upload")
             viewModelScope.launch(Dispatchers.IO) {
@@ -4606,7 +4626,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun discardR2Media(key: String) = deleteR2Object(key)
 
     private fun deleteR2Object(key: String, onComplete: (() -> Unit)? = null) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return onComplete?.invoke() ?: Unit
+        val user = currentFirebaseUser() ?: return onComplete?.invoke() ?: Unit
         user.getIdToken(false).addOnSuccessListener { tokenResult ->
             val token = tokenResult.token ?: return@addOnSuccessListener onComplete?.invoke() ?: Unit
             val isSupabaseObject = key.startsWith("supabase:")
@@ -4650,7 +4670,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(180)
-                val objectName = "${FirebaseAuth.getInstance().currentUser?.uid.orEmpty()}/${System.currentTimeMillis()}_${UUID.randomUUID()}_$safe"
+                val objectName = "${currentFirebaseUser()?.uid.orEmpty()}/${System.currentTimeMillis()}_${UUID.randomUUID()}_$safe"
                 val encoded = objectName.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
                 val base = "https://srfztgcdejfaesrvkarg.supabase.co/storage/v1/object"
                 val body = ProgressUriRequestBody(getApplication(), uri, contentLength, contentType.toMediaTypeOrNull()) { p, eta ->
@@ -4934,7 +4954,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val authUser = FirebaseAuth.getInstance().currentUser ?: return
+        val authUser = currentFirebaseUser() ?: return
         // Captured synchronously: several accounts on one phone share a token, so the owner
         // must be read before another lookup can overwrite it.
         val recipientUid = fcmTokenOwners[targetToken].orEmpty()
@@ -5043,7 +5063,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _isNetworkAvailable.value = online
         if (online) {
             // Automatically synchronize on reconnection
-            val uid = FirebaseAuth.getInstance().currentUser?.uid
+            val uid = currentFirebaseUser()?.uid
             if (uid != null) {
                 loadCurrentUserProfile(uid)
                 loadAllUsers()
@@ -5481,7 +5501,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val docs = snapshot.documents
                     postsPageCursor = docs.lastOrNull()
                     _hasMorePosts.value = docs.size >= postsPageSize
-                    val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                    val currentUid = currentFirebaseUser()?.uid ?: ""
                     val myBlocked = _currentUserState.value?.blockedUsers ?: emptyList()
                     docs.forEach { doc -> parsePostDocument(doc, currentUid, myBlocked)?.let { loadedPagedPosts[doc.id] = it } }
                     publishPagedPosts()
@@ -5505,7 +5525,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val docs = snapshot.documents
                 if (docs.isNotEmpty()) postsPageCursor = docs.last()
                 _hasMorePosts.value = docs.size >= postsPageSize
-                val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                val currentUid = currentFirebaseUser()?.uid ?: ""
                 val myBlocked = _currentUserState.value?.blockedUsers ?: emptyList()
                 docs.forEach { doc -> parsePostDocument(doc, currentUid, myBlocked)?.let { loadedPagedPosts[doc.id] = it } }
                 publishPagedPosts()
@@ -5756,7 +5776,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reactToPostComment(postId: String, commentId: String, reaction: String = "❤️") {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         val ref = FirebaseFirestore.getInstance().collection("posts").document(postId)
         FirebaseFirestore.getInstance().runTransaction { tx ->
             val doc = tx.get(ref)
@@ -5769,7 +5789,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun incrementPostViews(postId: String) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         try {
             val postRef = FirebaseFirestore.getInstance().collection("posts").document(postId)
             FirebaseFirestore.getInstance().runTransaction { transaction ->
@@ -5806,7 +5826,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (snapshot != null) {
                     val list = mutableListOf<Group>()
-                    val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                    val currentUid = currentFirebaseUser()?.uid ?: ""
 
                     for (doc in snapshot.documents) {
                         try {
@@ -6057,7 +6077,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** One vote per member per poll; voting again moves the vote. */
     fun voteGroupPoll(groupId: String, messageId: String, optionIndex: Int) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         if (groupId.isBlank() || messageId.isBlank()) return
         FirebaseFirestore.getInstance().collection("groups").document(groupId)
             .update(com.google.firebase.firestore.FieldPath.of("pollVotes", messageId, uid), optionIndex.toLong())
@@ -6111,7 +6131,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setGroupVoiceRecordingState(groupId: String, isRecording: Boolean) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         val ref = getDatabaseInstance().getReference("groupVoiceRecording").child(groupId).child(uid)
         if (isRecording) ref.setValue(true) else ref.removeValue()
     }
@@ -6281,7 +6301,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         "url" to url,
                         "premium" to premium,
                         "createdAt" to System.currentTimeMillis(),
-                        "createdBy" to FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                        "createdBy" to currentFirebaseUser()?.uid.orEmpty()
                     )
                 ).addOnSuccessListener { onResult(true, "Background added") }
                     .addOnFailureListener { onResult(false, it.localizedMessage ?: "Could not save background") }
@@ -6362,7 +6382,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // Profile viewers: short-lived RTDB inbox, saved on the owner's phone, then deleted.
     // ---------------------------------------------------------------------------------------
     fun recordProfileView(target: User) {
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val me = currentFirebaseUser()?.uid ?: return
         if (target.uid.isBlank() || target.uid == me) return
         val app = getApplication<Application>()
         ProfileViewerStore.load(app, me)
@@ -6421,7 +6441,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _friendNotesState.value = emptyMap()
         stopTypingLoop()
         val database = runCatching { getDatabaseInstance() }.getOrNull()
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        // Same guard as above: clearing the ViewModel must never throw when Firebase
+        // was never initialised (offline mode) — e.g. on activity destroy.
+        val currentUid = currentFirebaseUser()?.uid
         val chatId = activeChatId
 
         stopListeningToTyping()
@@ -6460,7 +6482,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getLastMessageFlow(otherUserUid: String): Flow<Message?> {
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return flowOf(null)
+        val currentUid = currentFirebaseUser()?.uid ?: return flowOf(null)
         val sorted = listOf(currentUid, otherUserUid).sorted()
         val chatId = "${sorted[0]}_${sorted[1]}"
         return cacheDao.getMessagesForChat(chatId).map { cachedList ->

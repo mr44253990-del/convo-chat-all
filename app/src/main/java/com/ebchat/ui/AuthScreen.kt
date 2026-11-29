@@ -87,11 +87,9 @@ fun AuthScreen(
         // v7: no longer reads R.string.default_web_client_id (that resource is only
         // generated when google-services.json is present, and that file is not in git).
         // The Web client ID now lives in R.string.google_web_client_id — see strings.xml.
-        // Phase F (§8.1): a placeholder ID must never throw at the tap site — the
-        // button is disabled + explained inline instead (see googleConfigured).
         val serverClientId = googleClientId
-        check(googleConfigured) {
-            "Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)"
+        if (!googleConfigured) {
+            throw IllegalStateException("Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)")
         }
         if (preferredEmail.isNullOrBlank()) {
             val explicit = GetCredentialRequest.Builder()

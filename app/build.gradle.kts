@@ -29,6 +29,11 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  // Unit tests (and instrumented tests) run against the release build type: the debug
+  // variant is disabled below, and AGP 9 only creates test tasks for the tested build
+  // type — without this there is no testReleaseUnitTest task at all.
+  testBuildType = "release"
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
@@ -63,6 +68,15 @@ android {
     resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+}
+
+// Print full stack traces for failing unit tests so CI logs show the cause,
+// not just the first frame.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
 
 // Keystore info is shown via CI workflow step (configuration-cache safe).

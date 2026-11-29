@@ -48,5 +48,9 @@ adb logcat -d -b crash | tee smoke/crash.txt
 echo "================ AndroidRuntime / FATAL ================"
 adb logcat -d | grep -E -A60 'FATAL EXCEPTION|AndroidRuntime: (java|kotlin|Caused)' | head -400 | tee smoke/fatal.txt
 adb logcat -d > smoke/logcat-full.txt
-if alive; then echo "RESULT: app still running"; else echo "RESULT: app NOT running"; fi
-exit 0
+# Hard fail (was `exit 0` unconditionally): a smoke test that always passes proves nothing.
+if grep -q 'FATAL EXCEPTION' smoke/fatal.txt; then
+  echo "RESULT: FATAL EXCEPTION found in logcat"
+  exit 1
+fi
+if alive; then echo "RESULT: app still running"; else echo "RESULT: app NOT running"; exit 1; fi
