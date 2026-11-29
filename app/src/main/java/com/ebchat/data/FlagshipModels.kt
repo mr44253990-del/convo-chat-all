@@ -70,6 +70,19 @@ data class FlagshipConfig(
     val maintenanceTitle: String = "",
     /** Admin switch: when false, users no longer see the Reels tab or reel posts. */
     val reelsEnabled: Boolean = true,
+    /**
+     * v7.1 Phase C: online Reels from free video providers (Pexels/Pixabay/
+     * Coverr/Internet Archive) via the Worker proxy. Default OFF — the admin
+     * must turn it on. When on, the Reels tab shows the online endless feed
+     * instead of the local reel posts (unless TikTok browser mode is on).
+     */
+    val onlineReelsEnabled: Boolean = false,
+    /**
+     * v7.1 Phase C: per-provider online-Reels config as JSON (enabled/weight/
+     * fallbackOrder/topics/maxDurationSec). Empty = built-in defaults.
+     * NEVER contains an API key — keys live only in Worker secrets.
+     */
+    val onlineReelsProvidersJson: String = "",
     /** Admin switch for current/live location sharing in chats. */
     val locationSharingEnabled: Boolean = true,
     /** Admin kill switch for automatic received-file downloads; manual saves and message history are unaffected. */

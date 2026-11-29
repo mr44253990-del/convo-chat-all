@@ -34,6 +34,7 @@ object WorkerRouter {
         Service("calls", "Calls", "Call ringing push, TURN credentials and SFU"),
         Service("ai", "AI assistant", "/ai/chat requests"),
         Service("storage", "Storage / media", "Uploads, deletes, reels media"),
+        Service("reels", "Online Reels", "Free-provider video feed via the Worker proxy (/reels/feed)"),
         Service("database", "Database & admin", "Sessions, reports, bans and other server writes"),
         Service("location", "Live location", "Location share relays (reserved)")
     )

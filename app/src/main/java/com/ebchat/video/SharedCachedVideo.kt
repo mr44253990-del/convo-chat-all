@@ -25,13 +25,15 @@ fun SharedCachedVideo(
     active: Boolean,
     playWhenReady: Boolean = active,
     sound: Boolean = true,
+    /** Stable cache key, e.g. "provider:id" for online reels; null = the URL. */
+    cacheKey: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var buffering by remember(ownerId, videoUrl) { mutableStateOf(active) }
     var failed by remember(ownerId, videoUrl) { mutableStateOf(false) }
     val player = remember(ownerId, videoUrl, active, playWhenReady, sound) {
-        if (active) VideoPlayerManager.acquire(context, ownerId, videoUrl, playWhenReady, sound) else null
+        if (active) VideoPlayerManager.acquire(context, ownerId, videoUrl, playWhenReady, sound, cacheKey) else null
     }
     DisposableEffect(player, active) {
         val listener = object : Player.Listener {
@@ -53,7 +55,7 @@ fun SharedCachedVideo(
         }
     }
     LaunchedEffect(active, playWhenReady, videoUrl) {
-        if (active) VideoPlayerManager.acquire(context, ownerId, videoUrl, playWhenReady, sound)
+        if (active) VideoPlayerManager.acquire(context, ownerId, videoUrl, playWhenReady, sound, cacheKey)
         else VideoPlayerManager.pause(ownerId)
     }
 

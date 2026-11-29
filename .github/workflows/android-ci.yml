@@ -73,6 +73,7 @@ jobs:
       - name: Bundle the latest Worker code into the app
         run: |
           node --check cloudflare-worker.js
+          node --test test-reels-worker.mjs
           mkdir -p app/src/main/assets/worker
           cp cloudflare-worker.js app/src/main/assets/worker/cloudflare-worker.js
 

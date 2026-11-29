@@ -430,6 +430,26 @@ data class CachedActivityNotification(
     }
 }
 
+// v7.1 Phase C — Online Reels, local-only state.
+// Likes are NEVER counted or uploaded: a like is only a local flag so the
+// user can re-find a video. Seen ids are kept 7 days so the endless feed
+// does not show the same video twice, then pruned.
+@Entity(tableName = "reel_likes", primaryKeys = ["provider", "videoId"])
+data class ReelLike(
+    val provider: String,
+    val videoId: String,
+    val likedAt: Long,
+    val pageUrl: String = "",
+    val title: String = ""
+)
+
+@Entity(tableName = "reel_seen", primaryKeys = ["provider", "videoId"])
+data class ReelSeen(
+    val provider: String,
+    val videoId: String,
+    val seenAt: Long
+)
+
 // Room DAO
 
 @Dao
@@ -539,6 +559,25 @@ interface CacheDao {
 
     @Query("UPDATE activity_notifications SET isRead = 1 WHERE ownerId = :ownerId")
     suspend fun markAllNotificationsRead(ownerId: String)
+
+    // ---- v7.1 Phase C: Online Reels local state ----
+    @Query("SELECT * FROM reel_likes ORDER BY likedAt DESC")
+    suspend fun getReelLikes(): List<ReelLike>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReelLike(like: ReelLike)
+
+    @Query("DELETE FROM reel_likes WHERE provider = :provider AND videoId = :videoId")
+    suspend fun deleteReelLike(provider: String, videoId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReelSeen(seen: ReelSeen)
+
+    @Query("SELECT * FROM reel_seen WHERE seenAt >= :cutoff")
+    suspend fun getRecentSeen(cutoff: Long): List<ReelSeen>
+
+    @Query("DELETE FROM reel_seen WHERE seenAt < :cutoff")
+    suspend fun pruneReelSeenOlderThan(cutoff: Long)
 }
 
 // Room Database Definition
@@ -551,9 +590,11 @@ interface CacheDao {
         CachedPost::class,
         CachedGroup::class,
         CachedGroupMessage::class,
-        CachedActivityNotification::class
+        CachedActivityNotification::class,
+        ReelLike::class,
+        ReelSeen::class
     ],
-        version = 14,
+        version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -639,6 +680,12 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE cached_group_messages ADD COLUMN replyToSenderName TEXT")
             }
         }
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `reel_likes` (`provider` TEXT NOT NULL, `videoId` TEXT NOT NULL, `likedAt` INTEGER NOT NULL, `pageUrl` TEXT NOT NULL, `title` TEXT NOT NULL, PRIMARY KEY(`provider`, `videoId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `reel_seen` (`provider` TEXT NOT NULL, `videoId` TEXT NOT NULL, `seenAt` INTEGER NOT NULL, PRIMARY KEY(`provider`, `videoId`))")
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -646,7 +693,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "firechat_offline_cache_db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

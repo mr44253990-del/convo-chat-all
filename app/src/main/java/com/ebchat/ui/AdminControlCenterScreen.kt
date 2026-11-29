@@ -42,6 +42,7 @@ import coil.compose.AsyncImage
 import com.ebchat.R
 import com.ebchat.data.User
 import com.ebchat.data.UserReport
+import com.ebchat.reels.OnlineReelsConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +117,11 @@ fun AdminControlCenterScreen(
         mutableStateOf(((flagshipConfig.maintenanceEndsAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L).toString().takeIf { flagshipConfig.maintenanceEndsAt > System.currentTimeMillis() } ?: "0")
     }
     var reelsEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsEnabled) }
+    // v7.1 Phase C: online Reels from free providers via the Worker proxy.
+    var onlineReelsEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.onlineReelsEnabled) }
+    var onlineReelsProviders by remember(flagshipConfig) {
+        mutableStateOf(OnlineReelsConfig.fromJson(flagshipConfig.onlineReelsProvidersJson, flagshipConfig.onlineReelsEnabled).providers)
+    }
     var assistantEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.assistantEnabled) }
     var locationSharingEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.locationSharingEnabled) }
     var autoSaveReceivedFilesEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.autoSaveReceivedFilesEnabled) }
@@ -1121,8 +1127,41 @@ fun AdminControlCenterScreen(
                             HorizontalDivider()
                             AdminSwitchRow("TikTok browser mode", "When on, the Reels tab opens TikTok in an embedded browser; Convo's reel description, like, comment, share and action controls are not shown.", tiktokModeEnabled, { tiktokModeEnabled = it })
                             AdminInlineInfo("External-app and intent links are blocked. The browser best-effort chooses TikTok's exact ‘Not now’ option if the app-open prompt appears; TikTok can change or block WebView behavior.")
+                            HorizontalDivider()
+                            // v7.1 Phase C: online Reels. A disabled provider is never called.
+                            AdminSwitchRow("Online Reels (free providers)", "When on, the Reels tab shows an endless feed from free video providers through the Worker proxy instead of local reel posts. Likes stay local (no count shown) and shares use the provider's page URL.", onlineReelsEnabled, { onlineReelsEnabled = it })
+                            if (onlineReelsEnabled) {
+                                onlineReelsProviders.sortedBy { it.fallbackOrder }.forEach { provider ->
+                                    val label = when (provider.key) {
+                                        "pexels" -> "Pexels — #1 (portrait)"
+                                        "pixabay" -> "Pixabay — #2"
+                                        "coverr" -> "Coverr — #3 (vertical)"
+                                        "archive" -> "Internet Archive — #4 (no key needed)"
+                                        else -> provider.key
+                                    }
+                                    AdminSwitchRow(
+                                        label,
+                                        "Fallback #${provider.fallbackOrder} · weight ${provider.weight} · max ${provider.maxDurationSec}s · ${provider.attributionText}",
+                                        provider.enabled
+                                    ) { on ->
+                                        onlineReelsProviders = onlineReelsProviders.map {
+                                            if (it.key == provider.key) it.copy(enabled = on) else it
+                                        }
+                                    }
+                                }
+                                AdminInlineInfo("API keys are set ONLY as Cloudflare Worker secrets (PEXELS_API_KEY, PIXABAY_API_KEY, COVERR_API_KEY) — never type a key here or in chat. A provider without its key reports “key not set” in the Reels tab and is skipped automatically; Internet Archive needs no key. Redeploy the Worker (Admin → Server health → Update Worker) after changing secrets.")
+                            }
                             Button(onClick = {
-                                viewModel.updateFlagshipFields(mapOf("tiktokModeEnabled" to tiktokModeEnabled, "reelsEnabled" to reelsEnabled)) { ok ->
+                                val reelsJson = OnlineReelsConfig(
+                                    enabled = onlineReelsEnabled,
+                                    providers = onlineReelsProviders
+                                ).toJson()
+                                viewModel.updateFlagshipFields(mapOf(
+                                    "tiktokModeEnabled" to tiktokModeEnabled,
+                                    "reelsEnabled" to reelsEnabled,
+                                    "onlineReelsEnabled" to onlineReelsEnabled,
+                                    "onlineReelsProvidersJson" to reelsJson
+                                )) { ok ->
                                     Toast.makeText(context, if (ok) "Reels experience saved" else "Could not save Reels experience", Toast.LENGTH_LONG).show()
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Save, null); Spacer(Modifier.width(7.dp)); Text("Save Reels experience") }

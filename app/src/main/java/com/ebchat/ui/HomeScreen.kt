@@ -108,6 +108,8 @@ import com.ebchat.data.Post
 import com.ebchat.data.PostComment
 import com.ebchat.video.SharedCachedVideo
 import com.ebchat.video.VideoPlayerManager
+import com.ebchat.reels.OnlineReelsConfig
+import com.ebchat.reels.OnlineReelsScreen
 import com.ebchat.data.Story
 import com.ebchat.data.User
 import com.ebchat.data.DeviceSession
@@ -2652,6 +2654,15 @@ fun HomeScreen(
                         LaunchedEffect(Unit) { viewModel.setCurrentTab(0) }
                     } else if (flagshipConfig.tiktokModeEnabled) {
                         TikTokBrowserScreen(onClose = { viewModel.setCurrentTab(0) })
+                    } else if (flagshipConfig.onlineReelsEnabled) {
+                        // v7.1 Phase C: endless online feed from free providers
+                        // via the Worker proxy (admin-gated, keys in Worker secrets only).
+                        OnlineReelsScreen(
+                            config = OnlineReelsConfig.fromJson(flagshipConfig.onlineReelsProvidersJson, flagshipConfig.onlineReelsEnabled),
+                            workerUrl = webhookUrl,
+                            onClose = { viewModel.setCurrentTab(0) },
+                            onCreateReel = { viewModel.prepareComposer("reel"); onCreatePost() }
+                        )
                     } else {
                         ReelsFeedScreen(
                             posts = posts,

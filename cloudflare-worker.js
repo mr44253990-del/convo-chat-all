@@ -12,10 +12,10 @@
 
 // Bump WORKER_API_VERSION whenever routes change; the Android app compares it with
 // the version it expects and tells the admin to redeploy when the Worker is older.
-const WORKER_API_VERSION = 55;
+const WORKER_API_VERSION = 56;
 // Human-readable Worker release tag, reported by the health endpoint and shown in
 // Admin → Server health so the admin can see exactly which build is live.
-const WORKER_RELEASE = "5.0.0";
+const WORKER_RELEASE = "5.1.0";
 
 // Optional extra data forwarded to the device (rich image notifications, group calls, …).
 const PUSH_EXTRA_KEYS = ["imageUrl", "roomId", "groupId", "groupName", "memberIds", "videoCall", "probeId", "chatId", "previewKind", "recipientUid"];
@@ -30,7 +30,7 @@ function pushExtras(payload) {
   }
   return out;
 }
-const WORKER_ROUTES = ["push", "sessions", "mfa", "admin", "clouddb", "ai", "ai-search", "media", "presence", "link-preview", "turn", "sfu", "auto-reply", "gmail-oauth", "public-auth-config"];
+const WORKER_ROUTES = ["push", "sessions", "mfa", "admin", "clouddb", "ai", "ai-search", "media", "presence", "link-preview", "turn", "sfu", "auto-reply", "gmail-oauth", "public-auth-config", "reels"];
 
 export default {
   async scheduled(controller, env, ctx) {
@@ -250,6 +250,20 @@ export default {
       }
     }
 
+    // ---- Online Reels proxy (v7.1 Phase C) -------------------------------------
+    // GET /reels/feed?providers=pexels,pixabay,coverr,archive&topic=nature&page=1
+    // The Android client only ever sends providers the admin enabled, in fallback
+    // order. Provider API keys live ONLY in Worker secrets (PEXELS_API_KEY,
+    // PIXABAY_API_KEY, COVERR_API_KEY) — they are never in the APK, never in
+    // Firestore/RTDB, and never appear in any response (only keySet booleans).
+    // Tries providers in order; on 429/5xx/empty it falls through to the next one.
+    // Successful responses are cached at the edge for 24h (Pexels/Pixabay terms
+    // require response caching; it also protects the free rate limits).
+    // Internet Archive needs no key and is the last-resort fallback.
+    if (request.method === "GET" && path === "/reels/feed") {
+      return handleReelsFeed(request, url, env, ctx);
+    }
+
     if (request.method === "GET") {
       let projectId = null;
       let serviceAccountConfigured = false;
@@ -275,6 +289,12 @@ export default {
         turnConfigured: Boolean(env.TURN_TOKEN_ID && env.TURN_API_TOKEN),
         sfuConfigured: Boolean(env.CALLS_APP_ID && env.CALLS_APP_TOKEN),
         aiConfigured: Boolean(env.MISTRAL_API_KEY),
+        reelsConfigured: {
+          pexels: Boolean(env.PEXELS_API_KEY),
+          pixabay: Boolean(env.PIXABAY_API_KEY),
+          coverr: Boolean(env.COVERR_API_KEY),
+          archive: true
+        },
         cloudDbSupported: true,
         r2Configured: Boolean(env.MEDIA_BUCKET && typeof env.MEDIA_BUCKET.put === "function" && typeof env.MEDIA_BUCKET.list === "function" && env.R2_PUBLIC_BASE_URL),
         mediaRetentionDays: 10,
@@ -1036,6 +1056,202 @@ function jsonResponse(value, status = 200) {
     headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
   });
 }
+
+// ---- Online Reels proxy (v7.1 Phase C) -----------------------------------------
+// Provider order is fixed by the plan: Pexels (#1) -> Pixabay (#2) -> Coverr (#3)
+// -> Internet Archive (#4, keyless fallback). Mixkit / Videvo / Openverse / Mazwai
+// have no usable live video API and are deliberately NOT implemented here.
+// A provider is only called when the client lists it (admin enabled it); a
+// disabled provider is never fetched, so its quota is never touched.
+
+const REELS_PROVIDERS = ["pexels", "pixabay", "coverr", "archive"];
+const REELS_TOPICS = ["nature", "city", "food", "travel", "animals", "people", "sports", "music"];
+const REELS_CACHE_SECONDS = 24 * 60 * 60;
+
+function reelsCacheKey(request) {
+  return new Request(request.url, { method: "GET" });
+}
+
+async function handleReelsFeed(request, url, env, ctx) {
+  const wanted = String(url.searchParams.get("providers") || "pexels,pixabay,coverr,archive")
+    .split(",").map(s => s.trim().toLowerCase()).filter(p => REELS_PROVIDERS.includes(p));
+  const providers = wanted.length > 0 ? wanted : ["pexels", "pixabay", "coverr", "archive"];
+  const topic = (String(url.searchParams.get("topic") || "").trim() || REELS_TOPICS[Math.floor(Math.random() * REELS_TOPICS.length)]).slice(0, 60);
+  const page = Math.min(Math.max(Number(url.searchParams.get("page") || 1) || 1, 1), 100);
+  const perPage = Math.min(Math.max(Number(url.searchParams.get("per_page") || 15) || 15, 1), 20);
+  const maxDuration = Math.min(Math.max(Number(url.searchParams.get("maxDuration") || 60) || 60, 5), 300);
+  if (providers.length === 0) return jsonResponse({ error: "No reels provider enabled", items: [], provider: null, attempted: [] }, 400);
+
+  const cache = (typeof caches !== "undefined" && caches.default) ? caches.default : null;
+  if (cache) {
+    const hit = await cache.match(reelsCacheKey(request)).catch(() => null);
+    if (hit) {
+      const body = await hit.text();
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": `public, max-age=${REELS_CACHE_SECONDS}`, "X-Reels-Cache": "HIT" } });
+    }
+  }
+
+  const attempted = [];
+  for (const provider of providers) {
+    const result = await fetchReelsProvider(provider, { topic, page, perPage, maxDuration }, env).catch(error => ({ ok: false, status: 0, error: error?.message || String(error) }));
+    attempted.push({ provider, status: result.status || 0, keySet: result.keySet === true, error: result.error || null, items: (result.items || []).length });
+    if (result.ok && (result.items || []).length > 0) {
+      const body = JSON.stringify({ success: true, provider, topic, page, items: result.items, attempted, cachedUntil: Date.now() + REELS_CACHE_SECONDS * 1000 });
+      const response = new Response(body, { status: 200, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": `public, max-age=${REELS_CACHE_SECONDS}`, "X-Reels-Cache": "MISS" } });
+      if (cache) ctx.waitUntil(cache.put(reelsCacheKey(request), response.clone()).catch(() => {}));
+      return response;
+    }
+    // 429/5xx/empty: fall through to the next provider in fallback order.
+  }
+  return jsonResponse({ success: false, provider: null, topic, page, items: [], attempted, error: "All reels providers failed or returned no videos" }, 502);
+}
+
+async function fetchReelsProvider(provider, opts, env) {
+  if (provider === "pexels") return fetchReelsPexels(opts, env);
+  if (provider === "pixabay") return fetchReelsPixabay(opts, env);
+  if (provider === "coverr") return fetchReelsCoverr(opts, env);
+  if (provider === "archive") return fetchReelsArchive(opts, env);
+  return { ok: false, status: 400, error: "Unknown provider" };
+}
+
+function reelsRetryAfter(response) {
+  const raw = response.headers.get("Retry-After");
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
+async function fetchReelsPexels({ topic, page, perPage, maxDuration }, env) {
+  const key = env.PEXELS_API_KEY || "";
+  if (!key) return { ok: false, status: 503, keySet: false, error: "PEXELS_API_KEY secret is not set on the Worker" };
+  const api = new URL("https://api.pexels.com/v1/videos/search");
+  api.searchParams.set("query", topic);
+  api.searchParams.set("orientation", "portrait");
+  api.searchParams.set("size", "medium");
+  api.searchParams.set("per_page", String(perPage));
+  api.searchParams.set("page", String(page));
+  api.searchParams.set("max_duration", String(maxDuration));
+  const res = await fetch(api.toString(), { headers: { Authorization: key } });
+  if (res.status === 429) return { ok: false, status: 429, keySet: true, error: `Pexels rate limit (Retry-After ${reelsRetryAfter(res)}s)` };
+  if (!res.ok) return { ok: false, status: res.status, keySet: true, error: `Pexels HTTP ${res.status}` };
+  const data = await res.json().catch(() => ({}));
+  const items = (data.videos || []).map(v => {
+    const files = (v.video_files || []).filter(f => f.link && String(f.file_type || "").includes("mp4"));
+    // Prefer the file closest to 720p HD: good enough for a phone reel, never 4K.
+    const chosen = files.filter(f => Number(f.width || 0) >= 540 && Number(f.width || 0) <= 1280)
+      .sort((a, b) => Math.abs(Number(a.width) - 720) - Math.abs(Number(b.width) - 720))[0]
+      || files.sort((a, b) => Number(a.width) - Number(b.width))[0];
+    if (!chosen) return null;
+    return {
+      provider: "pexels", id: String(v.id), title: (v.user?.name ? `${v.user.name} — ` : "") + `Pexels video ${v.id}`,
+      videoUrl: chosen.link, pageUrl: v.url || `https://www.pexels.com/video/${v.id}/`,
+      posterUrl: v.image || "", authorName: v.user?.name || "Pexels",
+      durationSec: Number(v.duration || 0), width: Number(chosen.width || v.width || 0), height: Number(chosen.height || v.height || 0),
+      attributionText: "Videos provided by Pexels", attributionUrl: "https://www.pexels.com"
+    };
+  }).filter(Boolean).filter(i => i.durationSec > 0 && i.durationSec <= maxDuration);
+  return { ok: true, status: 200, keySet: true, items };
+}
+
+async function fetchReelsPixabay({ topic, page, perPage, maxDuration }, env) {
+  const key = env.PIXABAY_API_KEY || "";
+  if (!key) return { ok: false, status: 503, keySet: false, error: "PIXABAY_API_KEY secret is not set on the Worker" };
+  const api = new URL("https://pixabay.com/api/videos/");
+  api.searchParams.set("key", key);
+  api.searchParams.set("q", topic);
+  api.searchParams.set("per_page", String(perPage));
+  api.searchParams.set("page", String(page));
+  api.searchParams.set("min_width", "540");
+  api.searchParams.set("min_height", "960");
+  const res = await fetch(api.toString());
+  if (res.status === 429) return { ok: false, status: 429, keySet: true, error: `Pixabay rate limit (Retry-After ${reelsRetryAfter(res)}s)` };
+  if (!res.ok) return { ok: false, status: res.status, keySet: true, error: `Pixabay HTTP ${res.status}` };
+  const data = await res.json().catch(() => ({}));
+  const items = (data.hits || []).map(h => {
+    const sizes = h.videos || {};
+    const chosen = sizes.medium || sizes.small || sizes.large || sizes.tiny;
+    if (!chosen || !chosen.url) return null;
+    // Pixabay has no portrait filter: keep only portrait clips client-side here.
+    if (Number(chosen.width || 0) >= Number(chosen.height || 0)) return null;
+    return {
+      provider: "pixabay", id: String(h.id), title: String(h.tags || `Pixabay video ${h.id}`).split(",")[0].trim() || `Pixabay video ${h.id}`,
+      videoUrl: chosen.url, pageUrl: h.pageURL || "https://pixabay.com",
+      posterUrl: "", authorName: h.user || "Pixabay",
+      durationSec: Number(h.duration || 0), width: Number(chosen.width || 0), height: Number(chosen.height || 0),
+      attributionText: "Videos from Pixabay", attributionUrl: "https://pixabay.com"
+    };
+  }).filter(Boolean).filter(i => i.durationSec > 0 && i.durationSec <= maxDuration);
+  return { ok: true, status: 200, keySet: true, items };
+}
+
+async function fetchReelsCoverr({ topic, page, perPage, maxDuration }, env) {
+  const key = env.COVERR_API_KEY || "";
+  if (!key) return { ok: false, status: 503, keySet: false, error: "COVERR_API_KEY secret is not set on the Worker" };
+  const api = new URL("https://api.coverr.co/videos");
+  api.searchParams.set("query", topic);
+  api.searchParams.set("urls", "true");
+  api.searchParams.set("filter", "is_vertical:true");
+  api.searchParams.set("sort", "popular");
+  api.searchParams.set("page", String(page));
+  api.searchParams.set("per_page", String(perPage));
+  // Coverr docs use x-api-key; Bearer is kept as a documented alternative.
+  const res = await fetch(api.toString(), { headers: { "x-api-key": key } });
+  if (res.status === 429) return { ok: false, status: 429, keySet: true, error: `Coverr rate limit (Retry-After ${reelsRetryAfter(res)}s)` };
+  if (!res.ok) return { ok: false, status: res.status, keySet: true, error: `Coverr HTTP ${res.status}` };
+  const data = await res.json().catch(() => ({}));
+  const list = Array.isArray(data) ? data : (data.videos || data.data || []);
+  const items = list.map(v => {
+    const mp4 = v.urls?.mp4 || v.urls?.mp4_download || v.url || "";
+    if (!mp4) return null;
+    return {
+      provider: "coverr", id: String(v.id || v._id || ""),
+      title: String(v.title || v.description || `Coverr video ${v.id || ""}`).slice(0, 120),
+      videoUrl: mp4, pageUrl: v.url ? `https://coverr.co/videos/${v.id}` : "https://coverr.co",
+      posterUrl: v.poster || v.thumbnail || "", authorName: v.author?.name || "Coverr",
+      durationSec: Number(v.duration || 0), width: 0, height: 0,
+      attributionText: "Videos by Coverr", attributionUrl: "https://coverr.co"
+    };
+  }).filter(Boolean).filter(i => i.id && (i.durationSec === 0 || i.durationSec <= maxDuration));
+  return { ok: true, status: 200, keySet: true, items };
+}
+
+async function fetchReelsArchive({ topic, page, perPage, maxDuration }, env) {
+  // Keyless fallback. Only short Prelinger clips: long archival films are not Reels.
+  const api = new URL("https://archive.org/advancedsearch.php");
+  api.searchParams.set("q", `mediatype:movies AND collection:prelinger AND (${topic})`);
+  api.searchParams.set("fl[]", "identifier");
+  api.searchParams.set("fl[]", "title");
+  api.searchParams.set("fl[]", "creator");
+  api.searchParams.set("rows", String(Math.min(perPage, 10)));
+  api.searchParams.set("page", String(page));
+  api.searchParams.set("sort[]", "downloads desc");
+  api.searchParams.set("output", "json");
+  const res = await fetch(api.toString(), { headers: { "User-Agent": "ConvoChatReels/1.0 (contact: admin@convo.chat)" } });
+  if (res.status === 429) return { ok: false, status: 429, keySet: false, error: `Internet Archive rate limit (Retry-After ${reelsRetryAfter(res)}s)` };
+  if (!res.ok) return { ok: false, status: res.status, keySet: false, error: `Internet Archive HTTP ${res.status}` };
+  const data = await res.json().catch(() => ({}));
+  const docs = (data.response?.docs || []).slice(0, 5);
+  const items = [];
+  await Promise.all(docs.map(async doc => {
+    try {
+      const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`, { headers: { "User-Agent": "ConvoChatReels/1.0" } });
+      if (!metaRes.ok) return;
+      const meta = await metaRes.json().catch(() => ({}));
+      const files = (meta.files || []).filter(f => typeof f.name === "string" && f.name.toLowerCase().endsWith(".mp4") && Number(f.length || 0) > 0 && Number(f.length || 0) <= maxDuration);
+      if (files.length === 0) return;
+      const chosen = files.sort((a, b) => Number(a.size || 0) - Number(b.size || 0))[0];
+      items.push({
+        provider: "archive", id: String(doc.identifier), title: String(doc.title || doc.identifier).slice(0, 120),
+        videoUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(chosen.name)}`,
+        pageUrl: `https://archive.org/details/${encodeURIComponent(doc.identifier)}`,
+        posterUrl: "", authorName: String(doc.creator || "Prelinger Archives"),
+        durationSec: Number(chosen.length || 0), width: 0, height: 0,
+        attributionText: "Prelinger Archives / Internet Archive", attributionUrl: "https://archive.org"
+      });
+    } catch (_) { /* one bad item must not fail the whole fallback page */ }
+  }));
+  return { ok: true, status: 200, keySet: false, items };
+}
+
 
 function mimeExtension(contentType) {
   if (contentType.includes("mp4")) return "mp4";

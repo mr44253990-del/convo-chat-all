@@ -17,42 +17,74 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
 
+/**
+ * Shared Media3 playback + cache for reels.
+ *
+ * v7.1 Phase C (Online Reels):
+ * - Cache is a single [SimpleCache] + LRU evictor, **250 MB** (admin default).
+ * - Cache key is a stable id (`provider:id` for online reels, the URL
+ *   otherwise) — never a signed/expiring URL, because Coverr's signed URLs
+ *   expire and Pexels/Pixabay URLs can change. The key travels as the
+ *   [MediaItem.mediaId]; [CacheDataSource] is told to use it.
+ * - Player pool holds at most **2** ExoPlayers (current + next). A third
+ *   owner evicts the least-recently-used player.
+ * - [evictCacheKey] removes a watched video from the cache immediately, so
+ *   only the current + preloaded next videos stay cached.
+ */
 @androidx.media3.common.util.UnstableApi
 object VideoPlayerManager {
-    private const val CACHE_BYTES = 512L * 1024L * 1024L
+    private const val CACHE_BYTES = 250L * 1024L * 1024L
     private const val PRELOAD_BYTES = 3L * 1024L * 1024L
+    private const val MAX_PLAYERS = 2
     private var cache: SimpleCache? = null
     private var cacheFactory: CacheDataSource.Factory? = null
-    private var player: ExoPlayer? = null
-    private var owner: String? = null
-    private var currentUrl: String? = null
+    private val players = LinkedHashMap<String, ExoPlayer>()
+    private val playerUrls = mutableMapOf<String, String>()
     private val executor = Executors.newSingleThreadExecutor()
     private val preloading = Collections.synchronizedSet(mutableSetOf<String>())
 
     @Synchronized
-    private fun ensure(context: Context): ExoPlayer {
-        player?.let { return it }
+    private fun ensureCache(context: Context) {
+        if (cache != null) return
         val app = context.applicationContext
         val database = StandaloneDatabaseProvider(app)
         val simpleCache = SimpleCache(File(app.cacheDir, "media3_reel_cache"), LeastRecentlyUsedCacheEvictor(CACHE_BYTES), database)
         cache = simpleCache
         val upstream = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(25_000)
-        val factory = CacheDataSource.Factory().setCache(simpleCache).setUpstreamDataSourceFactory(upstream).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        cacheFactory = factory
-        return ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build().also {
-            it.repeatMode = Player.REPEAT_MODE_ONE
-            player = it
-        }
+        cacheFactory = CacheDataSource.Factory()
+            .setCache(simpleCache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheKeyFactory { dataSpec -> dataSpec.key ?: dataSpec.uri.toString() }
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     @Synchronized
-    fun acquire(context: Context, ownerId: String, url: String, play: Boolean, sound: Boolean = true): ExoPlayer {
-        val exo = ensure(context)
-        owner = ownerId
-        if (currentUrl != url) {
-            currentUrl = url
+    private fun playerFor(context: Context, ownerId: String): ExoPlayer {
+        ensureCache(context)
+        players[ownerId]?.let { return it }
+        while (players.size >= MAX_PLAYERS) {
+            val eldest = players.keys.firstOrNull { it != ownerId } ?: break
+            players.remove(eldest)?.release()
+            playerUrls.remove(eldest)
+        }
+        val app = context.applicationContext
+        return ExoPlayer.Builder(app)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory!!))
+            .build()
+            .also {
+                it.repeatMode = Player.REPEAT_MODE_ONE
+                players[ownerId] = it
+            }
+    }
+
+    @Synchronized
+    fun acquire(context: Context, ownerId: String, url: String, play: Boolean, sound: Boolean = true, cacheKey: String? = null): ExoPlayer {
+        val exo = playerFor(context, ownerId)
+        if (playerUrls[ownerId] != url) {
+            playerUrls[ownerId] = url
             val uri = if (url.startsWith("/")) Uri.fromFile(File(url)) else Uri.parse(url)
-            exo.setMediaItem(MediaItem.fromUri(uri))
+            val item = MediaItem.Builder().setUri(uri).setMediaId(cacheKey ?: url).build()
+            exo.setMediaItem(item)
             exo.prepare()
         } else if (exo.playerError != null || exo.playbackState == Player.STATE_IDLE) {
             // A previous network error leaves the player idle; retry instead of staying blank.
@@ -65,37 +97,54 @@ object VideoPlayerManager {
 
     @Synchronized
     fun pause(ownerId: String? = null) {
-        if (ownerId == null || owner == ownerId) player?.playWhenReady = false
+        if (ownerId == null) players.values.forEach { it.playWhenReady = false }
+        else players[ownerId]?.playWhenReady = false
     }
 
     @Synchronized
     fun detach(ownerId: String) {
-        if (owner == ownerId) {
-            player?.playWhenReady = false
-            owner = null
-        }
+        players[ownerId]?.playWhenReady = false
     }
 
     fun preload(context: Context, urls: List<String>) {
-        ensure(context)
-        urls.filter { it.startsWith("http") }.distinct().forEach { url ->
-            if (!preloading.add(url)) return@forEach
+        preloadWithKeys(context, urls.map { it to null })
+    }
+
+    /**
+     * Preloads the next videos through the cache (never on the UI thread).
+     * Each pair is (videoUrl, cacheKey) — the cache key is the stable
+     * `provider:id`, so a preloaded entry is found again at playback time
+     * even if the signed URL has changed.
+     */
+    fun preloadWithKeys(context: Context, items: List<Pair<String, String?>>) {
+        ensureCache(context)
+        items.filter { it.first.startsWith("http") }.distinctBy { it.second ?: it.first }.forEach { (url, key) ->
+            val dedupe = key ?: url
+            if (!preloading.add(dedupe)) return@forEach
             executor.execute {
                 try {
                     val dataSource = cacheFactory?.createDataSource() ?: return@execute
-                    val spec = DataSpec.Builder().setUri(url).setPosition(0).setLength(PRELOAD_BYTES).build()
+                    val spec = DataSpec.Builder().setUri(url).setKey(key).setPosition(0).setLength(PRELOAD_BYTES).build()
                     CacheWriter(dataSource, spec, null, null).cache()
                 } catch (_: Exception) {
                 } finally {
-                    preloading.remove(url)
+                    preloading.remove(dedupe)
                 }
             }
         }
     }
 
+    /** Removes one watched video from the cache immediately (no-op if absent). */
+    fun evictCacheKey(key: String) {
+        executor.execute {
+            try { cache?.removeResource(key) } catch (_: Exception) { }
+        }
+    }
+
     @Synchronized
     fun release() {
-        player?.release(); player = null; currentUrl = null; owner = null
+        players.values.forEach { runCatching { it.release() } }
+        players.clear(); playerUrls.clear()
         cache?.release(); cache = null; cacheFactory = null
     }
 }
