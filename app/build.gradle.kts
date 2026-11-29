@@ -139,7 +139,8 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   // Real org.json for JVM unit tests: android.jar only ships stubs that throw.
-  testImplementation("org.json:json:20240303")  testImplementation(libs.robolectric)
+  testImplementation("org.json:json:20240303")
+  testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
   testImplementation(libs.roborazzi.compose)
   testImplementation(libs.roborazzi.junit.rule)
