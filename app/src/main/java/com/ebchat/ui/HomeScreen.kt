@@ -32,6 +32,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -118,6 +120,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -813,7 +816,9 @@ fun HomeScreen(
                                 onStorySelected = { story ->
                                     viewModel.recordStoryView(story)
                                     selectedStoryIndex = storyPlaybackQueue.indexOfFirst { it.id == story.id }.takeIf { it >= 0 }
-                                }
+                                },
+                                // Seen stories route to the profile / message screen (§5).
+                                onProfileSelected = { user -> onProfileSelected(user) }
                             )
                         }
                         item(key = "polls") {
@@ -1209,7 +1214,7 @@ fun HomeScreen(
                                 IconButton(onClick = { showSettingsNavigationMenu = true }) {
                                     Icon(Icons.Default.Menu, contentDescription = "Open app menu")
                                 }
-                                DropdownMenu(
+                                OpaqueDropdownMenu(
                                     expanded = showSettingsNavigationMenu,
                                     onDismissRequest = { showSettingsNavigationMenu = false }
                                 ) {
@@ -1228,7 +1233,7 @@ fun HomeScreen(
                                 IconButton(onClick = { showSettingsMoreMenu = true }) {
                                     Icon(Icons.Default.MoreHoriz, contentDescription = "More account options")
                                 }
-                                DropdownMenu(
+                                OpaqueDropdownMenu(
                                     expanded = showSettingsMoreMenu,
                                     onDismissRequest = { showSettingsMoreMenu = false }
                                 ) {
@@ -3149,6 +3154,10 @@ fun HomeScreen(
                 viewModel.deleteStory(story.id)
                 selectedStoryIndex = null
             },
+            onJumpToIndex = { idx ->
+                storyPlaybackQueue.getOrNull(idx)?.let(viewModel::recordStoryView)
+                selectedStoryIndex = idx
+            },
             onSpotlight = { story -> viewModel.spotlightStory(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } }
         )
     }
@@ -3443,9 +3452,17 @@ fun FullScreenStoryViewer(
     onReact: (Story, String) -> Unit,
     onComment: (Story, String) -> Unit,
     onDelete: (Story) -> Unit,
-    onSpotlight: (Story) -> Unit
+    onSpotlight: (Story) -> Unit,
+    onJumpToIndex: (Int) -> Unit = {}
 ) {
     var replyText by remember(storyIndex) { mutableStateOf("") }
+    // Phase B (§5): hold-to-pause, swipe-down-to-dismiss and an animated progress bar.
+    var paused by remember { mutableStateOf(false) }
+    var progress by remember(storyIndex) { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var showMusicDetails by remember(storyIndex) { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -3457,6 +3474,15 @@ fun FullScreenStoryViewer(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .graphicsLayer { translationY = dragOffsetY }
+                // Swipe down to close (§5): only downward drags move the viewer, and
+                // it snaps back unless the swipe passes the threshold.
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount -> if (dragAmount > 0f) dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f) },
+                        onDragEnd = { if (dragOffsetY > dismissThresholdPx) onDismiss() else dragOffsetY = 0f }
+                    )
+                }
         ) {
             if (stories.isEmpty() || storyIndex >= stories.size) {
                 Column(
@@ -3480,6 +3506,19 @@ fun FullScreenStoryViewer(
                 }
             } else {
                 val story = stories[storyIndex]
+                // Animated progress (§5): image/text stories auto-advance after 5s;
+                // video stories advance on completion and the timer is only a 30s cap
+                // so a stuck video never freezes the viewer. Holding pauses it.
+                val storyDurationMs = if (story.videoUrl.isNotBlank()) 30_000L else 5_000L
+                LaunchedEffect(story.id, paused) {
+                    if (paused) return@LaunchedEffect
+                    val startedAt = System.currentTimeMillis() - (progress * storyDurationMs).toLong()
+                    while (progress < 1f) {
+                        delay(50)
+                        progress = ((System.currentTimeMillis() - startedAt).toFloat() / storyDurationMs).coerceIn(0f, 1f)
+                    }
+                    onNext()
+                }
                 // Story music: starts with the story and stops when it closes or changes.
                 if (story.audioUrl.startsWith("http") && story.videoUrl.isBlank()) {
                     DisposableEffect(story.id) {
@@ -3537,11 +3576,14 @@ fun FullScreenStoryViewer(
                     )
                 )
 
-                // Invisible left/right navigation zones provide familiar story physics.
-                Row(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxHeight().clickable(onClick = onPrevious))
-                    Box(Modifier.weight(1f).fillMaxHeight().clickable(onClick = onNext))
-                }
+                // Tap left/right to move, hold to pause (§5): the press pauses the
+                // progress timer until the finger lifts; a quick tap still navigates.
+                Row(Modifier.fillMaxSize().pointerInput(storyIndex) {
+                    detectTapGestures(
+                        onTap = { offset -> if (offset.x < size.width / 2) onPrevious() else onNext() },
+                        onPress = { paused = true; tryAwaitRelease(); paused = false }
+                    )
+                }) {}
 
                 Column(
                     modifier = Modifier
@@ -3556,7 +3598,13 @@ fun FullScreenStoryViewer(
                     ) {
                         stories.forEachIndexed { index, _ ->
                             LinearProgressIndicator(
-                                progress = { if (index <= storyIndex) 1f else 0f },
+                                progress = {
+                                    when {
+                                        index < storyIndex -> 1f
+                                        index == storyIndex -> progress
+                                        else -> 0f
+                                    }
+                                },
                                 modifier = Modifier.weight(1f).height(3.dp).clip(CircleShape),
                                 color = Color.White,
                                 trackColor = Color.White.copy(alpha = .25f)
@@ -3612,6 +3660,26 @@ fun FullScreenStoryViewer(
                         )
                         Spacer(Modifier.height(14.dp))
                     }
+                    // Story music (§5): shown only when the story has a song — never an
+                    // empty section. Tap opens the song details.
+                    if (story.audioUrl.isNotBlank() || story.audioTitle.isNotBlank()) {
+                        Surface(
+                            onClick = { showMusicDetails = true },
+                            color = Color.White.copy(alpha = .14f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = .20f)),
+                            shape = CircleShape
+                        ) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = story.audioTitle.ifBlank { "Music" } + if (story.audioArtist.isNotBlank()) " · ${story.audioArtist}" else "",
+                                    color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         listOf("👍", "❤️", "😂", "😮", "😢", "💖✨").forEach { emoji ->
                             Surface(
@@ -3654,6 +3722,28 @@ fun FullScreenStoryViewer(
                             Icon(Icons.Default.Send, "Send reply", tint = Color.Black)
                         }
                     }
+                }
+                // Song details (§5): title / artist / provider, plus other stories
+                // with the same song — tapping one jumps straight to it.
+                if (showMusicDetails) {
+                    val sameSong = stories.withIndex().filter { (i, s) -> i != storyIndex && s.audioUrl.isNotBlank() && s.audioUrl == story.audioUrl }
+                    AlertDialog(
+                        onDismissRequest = { showMusicDetails = false },
+                        title = { Text(story.audioTitle.ifBlank { "Music" }, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Artist: ${story.audioArtist.ifBlank { "Unknown artist" }}")
+                                if (story.audioProvider.isNotBlank()) Text("Provider: ${story.audioProvider}")
+                                if (sameSong.isNotEmpty()) {
+                                    Text("More stories with this song:", fontWeight = FontWeight.Bold)
+                                    sameSong.take(5).forEach { (i, s) ->
+                                        TextButton(onClick = { showMusicDetails = false; onJumpToIndex(i) }) { Text(s.senderName) }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { showMusicDetails = false }) { Text("Close") } }
+                    )
                 }
             }
         }
@@ -4203,7 +4293,8 @@ private fun SuggestedPeopleStrip(
 fun StoriesHorizontalSection(
     viewModel: ChatViewModel,
     stories: List<Story>,
-    onStorySelected: (Story) -> Unit
+    onStorySelected: (Story) -> Unit,
+    onProfileSelected: (User) -> Unit = {}
 ) {
     val context = LocalContext.current
     val users by viewModel.usersState.collectAsState()
@@ -4313,13 +4404,37 @@ fun StoriesHorizontalSection(
         items(groupedStories, key = { it.first().senderId }) { group ->
             val story = group.first()
             val preview = group.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl ?: story.senderProfilePic
+            // Phase B (§5): per-viewer ring state. Unseen = coloured gradient ring and
+            // tap opens the viewer; seen = thin grey ring and tap opens the profile /
+            // message screen; my own story always shows "+" / "Your story", no ring.
+            // Expired (12h) stories never reach this list — the loader deletes them.
+            val myUid = FirebaseAuth.getInstance().currentUser?.uid
+            val ringState = when {
+                story.senderId == myUid -> StoryRingState.MINE
+                group.any { myUid == null || myUid !in it.viewers } -> StoryRingState.UNSEEN
+                else -> StoryRingState.SEEN
+            }
+            val owner = users.find { it.uid == story.senderId }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.width(82.dp).clickable { onStorySelected(story) }
+                modifier = Modifier.width(82.dp).clickable {
+                    when (ringState) {
+                        StoryRingState.SEEN -> owner?.let(onProfileSelected) ?: onStorySelected(story)
+                        else -> onStorySelected(story)
+                    }
+                }
             ) {
                 Box(
                     modifier = Modifier.size(68.dp).clip(CircleShape)
-                        .border(3.dp, Brush.sweepGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.primary)), CircleShape),
+                        .border(
+                            width = if (ringState == StoryRingState.SEEN) 2.dp else 3.dp,
+                            brush = when (ringState) {
+                                StoryRingState.UNSEEN -> Brush.sweepGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.primary))
+                                StoryRingState.SEEN -> Brush.linearGradient(listOf(Color.Gray.copy(alpha = .55f), Color.Gray.copy(alpha = .35f)))
+                                else -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
+                            },
+                            shape = CircleShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
@@ -4335,9 +4450,17 @@ fun StoriesHorizontalSection(
                     if (users.find { it.uid == story.senderId }?.isOnline == true) {
                         Box(Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(Color(0xFF2BE56C)).border(2.dp, MaterialTheme.colorScheme.surface, CircleShape))
                     }
+                    if (ringState == StoryRingState.MINE) {
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) { Icon(Icons.Default.Add, "Add to your story", tint = Color.White, modifier = Modifier.size(13.dp)) }
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(story.senderName.split(" ").firstOrNull() ?: story.senderName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (ringState == StoryRingState.MINE) "Your story" else story.senderName.split(" ").firstOrNull() ?: story.senderName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

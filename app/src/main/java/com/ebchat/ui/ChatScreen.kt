@@ -58,7 +58,6 @@ import com.ebchat.ui.theme.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
@@ -127,7 +126,6 @@ fun ChatScreen(
     val currentUser by viewModel.currentUserState.collectAsState()
     val flagshipConfig by viewModel.flagshipConfig.collectAsState()
     val pendingRequestRecipients by viewModel.pendingMessageRequestRecipients.collectAsState()
-    val requestPending = recipient.uid in pendingRequestRecipients
     val typingSounds by viewModel.typingSoundsEnabled.collectAsState()
     val chatLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(chatLifecycleOwner) {
@@ -155,6 +153,10 @@ fun ChatScreen(
     
     val users by viewModel.usersState.collectAsState()
     val updatedRecipient = users.find { it.uid == recipient.uid } ?: recipient
+    // Phase B (§3): admin chats never show the "request pending" block and are
+    // never composer/call-locked — the admin (claim) or the admin-marked
+    // profile (role == "admin") skips the request flow entirely.
+    val requestPending = recipient.uid in pendingRequestRecipients && !viewModel.isAdminBypass(updatedRecipient)
 
     val chatDraftPrefs = remember(context) { context.getSharedPreferences("chat_drafts", Context.MODE_PRIVATE) }
     var showExpandedComposer by remember { mutableStateOf(false) }
@@ -170,7 +172,7 @@ fun ChatScreen(
     var fileUploading by remember { mutableStateOf(false) }
     var fileProgress by remember { mutableIntStateOf(0) }
     var fileEta by remember { mutableLongStateOf(0L) }
-    val conversationAccepted = currentUser?.friends?.contains(recipient.uid) == true || messages.isNotEmpty()
+    val conversationAccepted = currentUser?.friends?.contains(recipient.uid) == true || messages.isNotEmpty() || viewModel.isAdminBypass(updatedRecipient)
     val listState = rememberLazyListState()
 
     // Message edit, reply, and block helper states
@@ -963,8 +965,16 @@ fun ChatScreen(
         containerColor = Color.Transparent,
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
+            // Phase B (§6): Convo Glass continuity — the chat header is the shared
+            // FrostedTopBar (name + online + calls + menu, nothing else), over the
+            // chat backdrop. The back button lives at the start of the title row.
+            FrostedTopBar(
+                modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                 title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.primary)
+                        }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onProfile).padding(horizontal = 4.dp, vertical = 2.dp)
@@ -1030,10 +1040,6 @@ fun ChatScreen(
                             )
                         }
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.primary)
                     }
                 },
                 actions = {
@@ -1060,7 +1066,7 @@ fun ChatScreen(
                         IconButton(onClick = { showTopMenu = true }, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More")
                         }
-                        DropdownMenu(expanded = showTopMenu, onDismissRequest = { showTopMenu = false }) {
+                        OpaqueDropdownMenu(expanded = showTopMenu, onDismissRequest = { showTopMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text(tr("Search messages")) },
                                 leadingIcon = { Icon(Icons.Default.Search, null) },
@@ -1078,15 +1084,7 @@ fun ChatScreen(
                             )
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = barColors?.container ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    navigationIconContentColor = barColors?.content ?: MaterialTheme.colorScheme.onSurface,
-                    actionIconContentColor = barColors?.content ?: MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                modifier = if (barColors != null) Modifier.drawBehind {
-                    drawLine(barColors.border, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 1.dp.toPx())
-                } else Modifier
+                }
             )
         },
         modifier = Modifier.fillMaxSize()
@@ -1600,8 +1598,9 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     // The composer rides exactly on top of the keyboard (or the navigation bar when
-                    // the keyboard is closed), so what you type is always visible.
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    // the keyboard is closed), so what you type is always visible. One shared
+                    // insets system for every composer (Phase B, §9) — no per-screen insets.
+                    .then(ChatWindowInsets.composerPadding())
                     .glassmorphic(
                         isDark = isDark,
                         backgroundColor = barColors?.container,

@@ -18,7 +18,7 @@ const WORKER_API_VERSION = 55;
 const WORKER_RELEASE = "5.0.0";
 
 // Optional extra data forwarded to the device (rich image notifications, group calls, …).
-const PUSH_EXTRA_KEYS = ["imageUrl", "roomId", "groupId", "groupName", "memberIds", "videoCall", "probeId", "chatId", "previewKind", "recipientUid"];
+const PUSH_EXTRA_KEYS = ["imageUrl", "roomId", "groupId", "groupName", "memberIds", "videoCall", "probeId", "chatId", "previewKind", "recipientUid", "eventId"];
 function pushExtras(payload) {
   const out = {};
   for (const key of PUSH_EXTRA_KEYS) {
@@ -679,7 +679,7 @@ export default {
           const fcmToken = await getGoogleAccessToken(clientEmail, privateKeyPem);
           await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
             method: "POST", headers: { Authorization: `Bearer ${fcmToken}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ message: { token: userToken, data: { title: `Convo Chat • ${msg.senderName}`, body: `Auto-reply: ${replyText}`, senderId: recipientUid, senderName: msg.senderName, senderProfileUrl: String(profile.profileImageUrl || ""), notificationType: "message", targetId: messageId, sentAt: String(now) }, android: { priority: "high" } } })
+            body: JSON.stringify({ message: { token: userToken, data: { title: `Convo Chat • ${msg.senderName}`, body: `Auto-reply: ${replyText}`, senderId: recipientUid, senderName: msg.senderName, senderProfileUrl: String(profile.profileImageUrl || ""), notificationType: "message", targetId: messageId, eventId: messageId, sentAt: String(now) }, android: { priority: "high" } } })
           }).catch(() => {});
         }
         return jsonResponse({ success: true, messageId });
@@ -754,7 +754,7 @@ export default {
           const fcmToken = await getGoogleAccessToken(clientEmail, privateKeyPem);
           await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
             method: "POST", headers: { Authorization: `Bearer ${fcmToken}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ message: { token: userToken, data: { title: `Convo Chat • ${msg.senderName}`, body: reply.slice(0, 400), senderId: adminUid, senderName: msg.senderName, senderProfileUrl: String(cfg.adminPhoto || ""), notificationType: "message", targetId: messageId, sentAt: String(now) }, android: { priority: "high" } } })
+            body: JSON.stringify({ message: { token: userToken, data: { title: `Convo Chat • ${msg.senderName}`, body: reply.slice(0, 400), senderId: adminUid, senderName: msg.senderName, senderProfileUrl: String(cfg.adminPhoto || ""), notificationType: "message", targetId: messageId, eventId: messageId, sentAt: String(now) }, android: { priority: "high" } } })
           }).catch(() => {});
         }
         return jsonResponse({ success: true, messageId, provider: provider ? provider.name : "Mistral", model });
@@ -987,6 +987,9 @@ export default {
             senderProfileUrl: senderProfileUrl || "",
             notificationType: notificationType || "message",
             targetId: targetId || "",
+            // Phase B (§9): stable server event id — retries carry the same id so
+            // the phone can drop the duplicate instead of buzzing twice.
+            eventId: payload.eventId || targetId || "",
             sentAt: String(timestamp || Date.now()),
             ...pushExtras(payload)
           },

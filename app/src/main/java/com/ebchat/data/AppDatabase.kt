@@ -157,7 +157,12 @@ data class CachedStory(
     val commentsJson: String,  // List<StoryComment> as JSON
     val viewersJson: String,
     val viewCountsJson: String,
-    val spotlightUntil: Long
+    val spotlightUntil: Long,
+    /** Phase B (§5): story music, so a cached story still has its song after a restart. */
+    val audioUrl: String = "",
+    val audioTitle: String = "",
+    val audioArtist: String = "",
+    val audioProvider: String = ""
 ) {
     fun toStory(): Story {
         val reactionsMap = mutableMapOf<String, String>()
@@ -195,7 +200,7 @@ data class CachedStory(
 
         val counts = mutableMapOf<String, Int>()
         runCatching { JSONObject(viewCountsJson).let { obj -> obj.keys().forEach { key -> counts[key] = obj.optInt(key, 0) } } }
-        return Story(id = id, senderId = senderId, senderName = senderName, senderProfilePic = senderProfilePic, imageUrl = imageUrl, videoUrl = videoUrl, text = text, timestamp = timestamp, reactions = reactionsMap, comments = commentList, viewers = viewerList, viewCounts = counts, spotlightUntil = spotlightUntil)
+        return Story(id = id, senderId = senderId, senderName = senderName, senderProfilePic = senderProfilePic, imageUrl = imageUrl, videoUrl = videoUrl, text = text, timestamp = timestamp, reactions = reactionsMap, comments = commentList, viewers = viewerList, viewCounts = counts, spotlightUntil = spotlightUntil, audioUrl = audioUrl, audioTitle = audioTitle, audioArtist = audioArtist, audioProvider = audioProvider)
     }
 
     companion object {
@@ -219,7 +224,8 @@ data class CachedStory(
                 story.id, story.senderId, story.senderName, story.senderProfilePic,
                 story.imageUrl, story.videoUrl, story.text, story.timestamp,
                 reactionsObj.toString(), commentsArr.toString(), JSONArray(story.viewers).toString(),
-                JSONObject(story.viewCounts).toString(), story.spotlightUntil
+                JSONObject(story.viewCounts).toString(), story.spotlightUntil,
+                story.audioUrl, story.audioTitle, story.audioArtist, story.audioProvider
             )
         }
     }
@@ -553,7 +559,7 @@ interface CacheDao {
         CachedGroupMessage::class,
         CachedActivityNotification::class
     ],
-        version = 14,
+        version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -639,6 +645,15 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE cached_group_messages ADD COLUMN replyToSenderName TEXT")
             }
         }
+        // Phase B (§5): story music survives in the offline cache.
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_stories ADD COLUMN audioUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_stories ADD COLUMN audioTitle TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_stories ADD COLUMN audioArtist TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_stories ADD COLUMN audioProvider TEXT NOT NULL DEFAULT ''")
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -646,7 +661,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "firechat_offline_cache_db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

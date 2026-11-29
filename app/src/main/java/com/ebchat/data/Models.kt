@@ -127,7 +127,9 @@ data class Story(
     /** Music from the audio library that plays while the story is open. */
     val audioUrl: String = "",
     val audioTitle: String = "",
-    val audioArtist: String = ""
+    val audioArtist: String = "",
+    /** Audio library provider ("audius" | "itunes" | "deezer" | ...); blank when no song. */
+    val audioProvider: String = ""
 )
 
 data class StoryComment(

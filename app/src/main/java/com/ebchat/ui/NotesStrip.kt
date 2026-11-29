@@ -1,5 +1,6 @@
 package com.ebchat.ui
 
+import android.content.Context
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +61,23 @@ private fun noteColors(seed: String): List<Color> {
 }
 
 /**
+ * Phase B (§5): notes follow the same ring logic as stories. Whether a note was
+ * already seen is kept on this phone only (SharedPreferences) — the note doc
+ * itself has no viewers list, and a seen flag must never leak into the
+ * friends-readable profile.
+ */
+private fun noteSeenKey(uid: String, updatedAt: Long) = "note_seen_${uid}_$updatedAt"
+
+private fun isNoteSeen(context: Context, uid: String, updatedAt: Long): Boolean =
+    context.getSharedPreferences("convo_notes_seen", Context.MODE_PRIVATE)
+        .getBoolean(noteSeenKey(uid, updatedAt), false)
+
+private fun markNoteSeen(context: Context, uid: String, updatedAt: Long) {
+    context.getSharedPreferences("convo_notes_seen", Context.MODE_PRIVATE).edit()
+        .putBoolean(noteSeenKey(uid, updatedAt), true).apply()
+}
+
+/**
  * Friends-only, expiring notes (v5.2 redesign): each note floats as a thought bubble above the
  * person's picture inside a glowing mood ring, with the time left. Note text is never copied
  * into the broadly readable user profile.
@@ -74,6 +93,7 @@ fun NotesStrip(
     onPublish: (String) -> Unit
 ) {
     val now = System.currentTimeMillis()
+    val context = LocalContext.current
     val active = remember(friends, now / 60_000L) { friends.filter { it.second.text.isNotBlank() && it.second.updatedAt >= now - NOTE_LIFE_MS }.distinctBy { it.first.uid }.sortedByDescending { it.second.updatedAt } }
     var editor by remember { mutableStateOf(false) }
     var draft by remember(myNote?.text) { mutableStateOf(myNote?.text.orEmpty()) }
@@ -97,10 +117,18 @@ fun NotesStrip(
             ) { draft = myNote?.text.orEmpty(); editor = true }
         }
         items(active, key = { it.first.uid }) { (user, note) ->
+            // Phase B (§5): same ring logic as stories — unseen = coloured mood ring
+            // and tap opens the note; seen = grey ring and tap opens the chat directly.
+            val seen = isNoteSeen(context, user.uid, note.updatedAt)
             NoteBubbleItem(
                 name = user.name.substringBefore(' ').ifBlank { "Friend" }, image = user.profileImageUrl, initial = user.name.take(1).uppercase(),
-                note = (if (note.audioUrl.isNotBlank()) "🎵 " else "") + note.text, colors = noteColors(note.text), live = true, spin = spin, bob = bob, showAdd = false, online = user.isOnline
-            ) { viewed = user to note }
+                note = (if (note.audioUrl.isNotBlank()) "🎵 " else "") + note.text,
+                colors = if (seen) listOf(Color(0xFF9AA0A6), Color(0xFF70757A)) else noteColors(note.text),
+                live = true, spin = spin, bob = bob, showAdd = false, online = user.isOnline, seen = seen
+            ) {
+                if (seen) onOpenChat(user)
+                else { markNoteSeen(context, user.uid, note.updatedAt); viewed = user to note }
+            }
         }
         items(onlineOnly, key = { "on_" + it.uid }) { user ->
             NoteBubbleItem(
@@ -202,7 +230,7 @@ fun NotesStrip(
 @Composable
 private fun NoteBubbleItem(
     name: String, image: String, initial: String, note: String, colors: List<Color>, live: Boolean,
-    spin: Float, bob: Float, showAdd: Boolean, online: Boolean = false, bubble: Boolean = true, onClick: () -> Unit
+    spin: Float, bob: Float, showAdd: Boolean, online: Boolean = false, bubble: Boolean = true, seen: Boolean = false, onClick: () -> Unit
 ) {
     Column(Modifier.width(86.dp).clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         // People without a note keep the same height so every picture lines up.
@@ -220,7 +248,9 @@ private fun NoteBubbleItem(
             Box(Modifier.padding(top = 5.dp, start = 1.dp).size(3.dp).clip(CircleShape).background(if (live) colors.first() else MaterialTheme.colorScheme.surfaceVariant))
         }
         Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
-            if (live || !bubble) Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = spin }.clip(CircleShape).background(Brush.sweepGradient(colors + colors.first())))
+            // Seen notes keep a thin static grey ring instead of the spinning mood
+            // ring, so the user can still tell a note is there (§5).
+            if (live || !bubble) Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = if (seen) 0f else spin }.clip(CircleShape).background(Brush.sweepGradient(colors + colors.first())))
             Box(Modifier.size(54.dp).clip(CircleShape).background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
                     Text(initial, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)

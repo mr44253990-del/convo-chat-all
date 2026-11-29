@@ -113,6 +113,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         // ("now", "5m", "1h") instead of being frozen inside the message text.
         val body = if (hideContent) "New notification. Unlock Convo Chat to view it." else plainNotificationText(rawBody).ifBlank { "New message" }
         val targetId = remoteMessage.data["targetId"] ?: ""
+        // Phase B (§9): server event-ID de-dup. FCM redelivery and the gateway's
+        // own retry re-send the same event; the second copy is dropped here, before
+        // delivery receipts, away-replies or the system notification. Open-chat
+        // suppression, mute and quiet hours still run below as before.
+        val dedupKey = NotificationDedup.eventKey(notificationType, targetId, remoteMessage.data["eventId"], sentAt)
+        if (!NotificationDedup.firstTime(this, dedupKey)) return
         if (notificationType == "message" && senderId.isNotBlank()) {
             FirebaseAuth.getInstance().currentUser?.uid?.let { receiverUid ->
                 val chatId = listOf(senderId, receiverUid).sorted().joinToString("_")

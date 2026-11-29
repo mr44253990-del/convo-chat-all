@@ -6,8 +6,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitPointerEvent
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -41,7 +43,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
+import androidx.compose.ui.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 
 /**
  * While a multi-photo post is the one in view, its photos turn by themselves (like a photo
@@ -110,28 +114,62 @@ fun PostGalleryViewer(post: Post, images: List<String>, startIndex: Int, onDismi
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                 var scale by remember(page) { mutableFloatStateOf(1f) }
                 var offset by remember(page) { mutableStateOf(Offset.Zero) }
+                var viewportSize by remember(page) { mutableStateOf(IntSize.Zero) }
                 // Leaving a page resets its zoom.
                 LaunchedEffect(pager.currentPage) { if (pager.currentPage != page) { scale = 1f; offset = Offset.Zero } }
                 AsyncImage(
                     model = images[page], contentDescription = "Photo ${page + 1}", contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
+                        .onSizeChanged { viewportSize = it }
                         .pointerInput(page) {
                             detectTapGestures(
                                 onTap = { chrome = !chrome },
                                 onDoubleTap = { if (scale > 1.05f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f }
                             )
                         }
-                        .then(
-                            // Only capture drags while zoomed in, so sideways swipes still change the photo.
-                            if (scale > 1.02f) Modifier.pointerInput(page) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    scale = (scale * zoom).coerceIn(1f, 6f)
-                                    offset = if (scale <= 1.02f) Offset.Zero else offset + pan
-                                }
-                            } else Modifier.pointerInput(page) {
-                                detectTransformGestures { _, _, zoom, _ -> if (zoom > 1.03f) scale = (scale * zoom).coerceIn(1f, 6f) }
+                        // Phase B (§9): one gesture detector that tells a pinch from a drag.
+                        // Two fingers pinch to zoom and never move the photo; one finger only
+                        // pans once the photo is already zoomed in — so a pinch never drags
+                        // the photo away — and the pan is clamped so the photo can never
+                        // leave the screen. At scale 1 nothing is consumed, so sideways
+                        // swipes still change the photo.
+                        .pointerInput(page) {
+                            awaitEachGesture {
+                                awaitFirstDown()
+                                var previousCentroid = Offset.Zero
+                                var previousDistance = 0f
+                                var centroidReady = false
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.size >= 2) {
+                                        val a = pressed[0].position
+                                        val b = pressed[1].position
+                                        val distance = (a - b).getDistance()
+                                        if (centroidReady && previousDistance > 0f && distance > 0f) {
+                                            scale = (scale * distance / previousDistance).coerceIn(1f, 6f)
+                                            if (scale <= 1.02f) offset = Offset.Zero
+                                        }
+                                        previousDistance = distance
+                                        previousCentroid = (a + b) / 2f
+                                        centroidReady = true
+                                    } else if (pressed.size == 1 && scale > 1.02f) {
+                                        val pos = pressed[0].position
+                                        if (centroidReady) {
+                                            offset = ZoomPan.clampOffset(offset + (pos - previousCentroid), scale, viewportSize)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                        previousCentroid = pos
+                                        previousDistance = 0f
+                                        centroidReady = true
+                                    } else {
+                                        previousCentroid = pressed.firstOrNull()?.position ?: previousCentroid
+                                        previousDistance = 0f
+                                        centroidReady = pressed.isNotEmpty()
+                                    }
+                                } while (event.changes.any { it.pressed })
                             }
-                        )
+                        }
                         .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
                 )
             }

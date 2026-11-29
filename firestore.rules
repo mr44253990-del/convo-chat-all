@@ -118,6 +118,14 @@ service cloud.firestore {
       allow update: if false;
     }
 
+    // Message requests (Phase B, plan §3): the request flow itself is unchanged —
+    // a non-admin still needs one to message a non-admin stranger. The admin
+    // bypass needs no rule here because no request is created at all when one
+    // side is the admin (see AdminMessagingGate): the admin is recognised by
+    // the Custom Claim (`request.auth.token.admin == true`, see isAdmin()),
+    // never by e-mail. The RTDB `admins/{uid}` mirror (database.rules.json) is
+    // the server-side directory of claim holders, written only by the claim
+    // holder (Admin SDK / Worker) when the claim is granted or revoked.
     match /message_requests/{requestId} {
       allow create: if signedIn() && request.resource.data.senderId == request.auth.uid;
       allow read, delete: if signedIn() &&

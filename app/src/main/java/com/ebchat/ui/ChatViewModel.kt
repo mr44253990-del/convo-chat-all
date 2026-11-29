@@ -493,6 +493,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingMessageRequestRecipients = MutableStateFlow<Set<String>>(emptySet())
     val pendingMessageRequestRecipients: StateFlow<Set<String>> = _pendingMessageRequestRecipients.asStateFlow()
 
+    /** Phase B: in-memory guard for admin → stranger first messages (bulk is not allowed). */
+    private val adminStrangerLimiter = AdminMessageRateLimiter()
+
+    /**
+     * Phase B (plan §3): true when this chat skips the message-request flow
+     * because one side is the admin — the admin (Custom Claim) or the other
+     * side (admin-marked user doc). Everyone else keeps the old request flow.
+     */
+    fun isAdminBypass(recipient: User): Boolean =
+        AdminMessagingGate.bypassFor(AdminAccess.isAdmin(), recipient)
+
     private val _selectedProfile = MutableStateFlow<User?>(null)
     val selectedProfile: StateFlow<User?> = _selectedProfile.asStateFlow()
 
@@ -1054,8 +1065,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startCall(recipient: User, video: Boolean, onReady: (String) -> Unit) {
         val caller = getCurrentUserOrFallback() ?: return
-        // A pending message request blocks calls too, wherever the call is started from.
-        if (recipient.uid in _pendingMessageRequestRecipients.value) {
+        // A pending message request blocks calls too, wherever the call is started from —
+        // unless one side is the admin (Phase B, plan §3: admin chats need no request).
+        if (recipient.uid in _pendingMessageRequestRecipients.value && !isAdminBypass(recipient)) {
             android.widget.Toast.makeText(getApplication(), "${recipient.name.ifBlank { "This person" }} has not accepted your message request yet", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -3771,7 +3783,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isBlank() && imageUrl == null && voiceUrl == null && fileUrl == null) return
 
         val isEstablishedConversation = currentUser.friends.contains(recipientUser.uid) || _chatMessagesState.value.isNotEmpty()
-        if (!isEstablishedConversation) {
+        // Phase B (plan §3): admin ↔ anyone skips the request flow entirely —
+        // the admin may message a stranger, and anyone may message the admin.
+        // Non-admin → non-admin stranger keeps the old request flow below.
+        if (!isEstablishedConversation && !AdminMessagingGate.bypassFor(AdminAccess.isAdmin(), recipientUser)) {
             val preview = when {
                 text.isNotBlank() -> text.trim()
                 imageUrl != null -> "Photo request"
@@ -3785,6 +3800,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 .addOnSuccessListener {
                     createActivityNotification(recipientUser.uid, "message_request", requestId, "sent you a message request")
                 }
+            return
+        }
+        // Phase B: the admin may message strangers without a request, but never in
+        // bulk — at most 10 first messages to new people a minute (broadcast is a
+        // separate feature). Replies inside an established chat are never limited.
+        if (!isEstablishedConversation && AdminAccess.isAdmin() && !adminStrangerLimiter.trySend(System.currentTimeMillis())) {
+            android.widget.Toast.makeText(getApplication(), "Slow down — you can message up to 10 new people a minute", android.widget.Toast.LENGTH_LONG).show()
             return
         }
 
@@ -4871,6 +4893,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     put("senderProfileUrl", senderProfileUrl)
                     put("notificationType", notificationType)
                     put("targetId", targetId)
+                    // Phase B (§9): stable server event id — retries carry the same id,
+                    // so the phone can drop the duplicate instead of buzzing twice.
+                    put("eventId", targetId.ifBlank { "" })
                     put("timestamp", System.currentTimeMillis())
                     put("formattedTime", formattedTime)
                     if (recipientUid.isNotBlank() && notificationType != "gateway_test") {
@@ -5031,7 +5056,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 comments = commentsList,
                                 viewers = (doc.get("viewers") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
                                 viewCounts = (doc.get("viewCounts") as? Map<*, *>)?.mapNotNull { (key, value) -> (value as? Number)?.toInt()?.let { key.toString() to it } }?.toMap() ?: emptyMap(),
-                                spotlightUntil = doc.getLong("spotlightUntil") ?: 0L
+                                spotlightUntil = doc.getLong("spotlightUntil") ?: 0L,
+                                // Story music (plan §5): the doc holds the song; it used to be
+                                // dropped here, so music vanished on every reload.
+                                audioUrl = doc.getString("audioUrl") ?: "",
+                                audioTitle = doc.getString("audioTitle") ?: "",
+                                audioArtist = doc.getString("audioArtist") ?: "",
+                                audioProvider = doc.getString("audioProvider") ?: ""
                             )
                         } catch (e: Exception) {
                             null
@@ -5075,7 +5106,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             videoUrl = videoUrl,
             text = text,
             timestamp = System.currentTimeMillis(),
-            audioUrl = audio?.url.orEmpty(), audioTitle = audio?.title.orEmpty(), audioArtist = audio?.artist.orEmpty()
+            audioUrl = audio?.url.orEmpty(), audioTitle = audio?.title.orEmpty(), audioArtist = audio?.artist.orEmpty(),
+            audioProvider = audio?.source.orEmpty()
         )
 
         FirebaseFirestore.getInstance().collection("stories").document(storyId)

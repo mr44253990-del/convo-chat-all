@@ -448,8 +448,12 @@ fun UserProfileScreen(
                         }
                     }
                     if (!isFriend) {
+                        // Phase B (§3): anyone may message the admin directly — no
+                        // request. The button says so; the request flow still applies
+                        // to non-admin strangers.
+                        val isAdminProfile = liveUser.role == "admin"
                         OutlinedButton(onClick = onMessage, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                            Icon(Icons.Outlined.MarkUnreadChatAlt, null); Spacer(Modifier.width(7.dp)); Text(tr("Send message request"))
+                            Icon(if (isAdminProfile) Icons.Outlined.ChatBubbleOutline else Icons.Outlined.MarkUnreadChatAlt, null); Spacer(Modifier.width(7.dp)); Text(if (isAdminProfile) tr("Message admin") else tr("Send message request"))
                         }
                     }
                     if (liveUser.role == "moderator") {

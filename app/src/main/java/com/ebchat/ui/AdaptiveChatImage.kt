@@ -112,10 +112,11 @@ private object KeyboardModeStack {
             val restore = original ?: WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED
             original = null
             // setSoftInputMode() ignores "unspecified", so assign the attribute itself.
-            window.attributes = window.attributes.apply {
-                softInputMode = (restore and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
-                    (restore and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
-            }
+            // Phase B (§9): the restore is the exact mode captured on push — no
+            // masking arithmetic, so the AI chat can never leave the app stuck in
+            // resize mode. KeyboardModeStack stays the only owner of the window mode;
+            // every composer uses ChatWindowInsets instead.
+            window.attributes = window.attributes.apply { softInputMode = restore }
         }
     }
 }
