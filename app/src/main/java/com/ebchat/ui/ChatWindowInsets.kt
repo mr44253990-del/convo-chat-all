@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 /**
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
  */
 object ChatWindowInsets {
     /** Bottom padding for a composer bar: above the nav bar, and above the keyboard when open. */
+    @Composable
     fun composerPadding(): Modifier =
         Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
 }
