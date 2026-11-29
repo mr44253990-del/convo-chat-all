@@ -77,6 +77,9 @@ jobs:
           mkdir -p app/src/main/assets/worker
           cp cloudflare-worker.js app/src/main/assets/worker/cloudflare-worker.js
 
+      - name: Run Online Reels unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest --tests "com.ebchat.reels.*"
+
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
 
