@@ -77,8 +77,10 @@ jobs:
           mkdir -p app/src/main/assets/worker
           cp cloudflare-worker.js app/src/main/assets/worker/cloudflare-worker.js
 
+      # The debug variant is disabled in this project (production-only), so
+      # unit tests run against the release variant instead of testDebugUnitTest.
       - name: Run Online Reels unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest --tests "com.ebchat.reels.*"
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest --tests "com.ebchat.reels.*"
 
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
