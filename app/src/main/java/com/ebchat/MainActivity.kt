@@ -46,7 +46,7 @@ import com.ebchat.ui.AssistantScreen
 import com.ebchat.ui.ChatScreen
 import com.ebchat.call.CallEngine
 import com.ebchat.call.CallMiniOverlay
-import com.ebchat.call.GroupCallScreen
+import com.ebchat.call.GroupCallScreenV7Host
 import com.ebchat.call.GroupCallEngine
 import com.ebchat.ui.ChatViewModel
 import com.ebchat.ui.CallHistory
@@ -316,6 +316,11 @@ class MainActivity : FragmentActivity() {
         com.ebchat.ui.ProTools.handleAction(intent?.getStringExtra("convoAction"))
         com.ebchat.ui.CallHistory.ensureStarted(this)
         com.ebchat.ui.ProShortcuts.publish(this)
+        // v7: warm the WebRTC stack at app start so 1:1 and group calls connect
+        // faster when the user taps call (CallEngine/GroupCallEngine.warmUp are
+        // cheap no-ops when the stack is already initialised).
+        runCatching { com.ebchat.call.CallEngine.warmUp(applicationContext) }
+        runCatching { com.ebchat.call.GroupCallEngine.warmUp(applicationContext) }
         captureDeepLink(intent); captureActiveGroupCall(intent); captureSharedContent(intent)
         AppLockManager.initialize(this)
         PrivacyPreferences.initialize(this)
@@ -980,7 +985,7 @@ class MainActivity : FragmentActivity() {
                         }
                         composable("group_call") {
                             activeGroup?.let { group ->
-                                GroupCallScreen(
+                                GroupCallScreenV7Host(
                                     group = group,
                                     video = requestedGroupCallVideo,
                                     onClose = {
