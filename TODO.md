@@ -20,6 +20,62 @@ Known leftovers (honest, not faked):
 
 ---
 
+## v7.0 wiring — done 2026-11-29 (compiles + CI green; NOT tested on a real phone)
+
+The v7 feature code (unlimited uploads, smart chat, v7 call screens, StorageManager,
+Convo Glass) was written earlier but left unwired. This round wired it into the app:
+
+- ✅ **Resumable uploads** (`docs/UPLOADS-V7.md`): `ChatViewModel` creates one
+  `ResumableUploadManager` per Storage Worker URL, restores interrupted uploads as
+  PAUSED on start, `sendResumableFile()` uploads in 8 MiB chunks and sends the
+  message exactly once on DONE; file-picker and scanned-document uploads use it,
+  `ResumableUploadBubble` renders active jobs of the open chat with
+  pause/resume/retry/cancel. Falls back to the single-shot path (with its own
+  bubble + Retry) when the Storage Worker is not configured. Commits `5002cd5`,
+  `6d5f481`.
+- ✅ **Smart features** (`docs/SMART-FEATURES-V7.md`): long-press Edit opens
+  `EditMessageDialog` (5-minute sender rule), Delete opens `DeleteMessageDialog`
+  (for everyone within 1 hour, or for me), Translate opens
+  `MessageTranslateSection` (bn/en/ar/hi via the existing AI path, cached in
+  `translationCache`); composer view-once toggle arms the next photo, incoming
+  view-once photos render `ViewOnceBubble` and the opened copy is persisted
+  before the in-memory URL is shown under FLAG_SECURE; attach sheet gains GIFs
+  (Tenor search needs an admin key — without it the picker says so) and built-in
+  stickers; single photos open `ImageEditorDialog` before send; voice bubbles
+  show `VoiceTranscriptionSection` with `transcribe = null`, so it honestly says
+  transcription needs an admin Groq key. Chat folders: `ChatFolderTabs` above
+  the chat list (All / Unread / Personal / Archived drive the existing filter,
+  Groups jumps to the Groups tab); theme picker shows exactly the 6
+  `CURATED_THEMES`. Commits `6d5f481`, `0bbca54` (+ `0d05060` CI fix:
+  `ChatThemes.kt` has a same-named `CURATED_THEMES: List<String>` that shadowed
+  the theme one — now fully qualified).
+- ✅ **Group calls** (`docs/CALLS-V7.md`): new `GroupCallScreenV7Host` reuses the
+  old screen's join logic (permissions → start/join, onRoomReady, ended-by-host,
+  add-people, screen-share, PiP) but renders `GroupCallScreenV7`; MainActivity's
+  `group_call` route points at it, and `CallEngine.warmUp` +
+  `GroupCallEngine.warmUp` run in `onCreate`. The old `GroupCallScreen` stays
+  in the repo until this is verified on a real device. Honest gaps (in the
+  host's KDoc): no call-health data in GroupCallEngine (default `CallHealth`),
+  no active-speaker detection, Audio/Video switch only upgrades audio → video.
+  Commit `e2dd4c9`.
+- ✅ **Storage Settings entry**: Smart settings → Storage card gains "Manage
+  storage", opening `StorageManagerScreen` (real per-chat totals + safe-delete
+  previews) as a full-screen dialog. Commit `f91553d`.
+- ✅ **Convo Glass spread** (`docs/DESIGN-V7.md`, minimal-risk swaps only):
+  Smart settings cards use `GlassCard`, Storage buttons use `GlassButton`, the
+  empty chat list uses the shared `EmptyState`. Full `LiquidBackdrop` root wraps
+  and `FrostedTopBar` replacements were deliberately NOT done — they need
+  per-screen layout rework and real-device checking. Commit `f91553d`.
+
+CI: Android Release CI green on the ChatScreen commit (run 46238946083:
+validate + release-arm64, signed APK uploaded); the fix + host + Glass
+commits re-ran the same pipeline — final run numbers in the handoff report.
+**NOT tested on a real phone** — group calls (3+ phones), resumable uploads
+on a slow connection, view-once expiry, and the new group-call screen all
+still need device checks (see §L).
+
+---
+
 # Convo Chat 5.0 "Nova" — plan & status (A → Z)
 
 Branch: `feature/nova-2050-mega-update` · version 5.0.0 (code 63) · Worker API 55
@@ -266,11 +322,11 @@ Legend: ✅ done in this branch · 🔧 needs a one-time server step by the admi
 | AI tools drawer inside the assistant | ✅ 5.4 |
 | Admin-controlled web / sponsor card | ✅ 5.4 |
 | Second delivery channel for calls | ✅ 5.4 |
-| Voice-message transcription and translation | ⏳ needs a speech-to-text key on the Worker |
+| Voice-message transcription and translation | ⏳ UI wired 2026-11-29 (transcription section under voice bubbles, honest "needs an admin key" state); still needs a speech-to-text key (Groq, admin-configured) |
 | Group calls for more than 8 people (SFU) | ⏳ needs a media server |
 | AI answers across all chats ("when did X send the address?") | ⏳ |
 | Scheduled maintenance and scheduled broadcasts in the Copilot | ⏳ |
-| Chat folders / smart filters on the chat list | ⏳ |
+| Chat folders / smart filters on the chat list | ✅ wired 2026-11-29 (`ChatFolderTabs`: All / Unread / Personal / Archived + Groups tab jump) |
 | Music on video stories and on reels | ⏳ |
 | Sponsor slots with click statistics for the admin | ⏳ |
 | Encrypted cloud backup with a passphrase | ⏳ |
@@ -282,7 +338,7 @@ Legend: ✅ done in this branch · 🔧 needs a one-time server step by the admi
 - SFU-based group calls for more than 8 people (the Worker already lists an `sfu` route).
 - Message search across all chats with AI answers ("when did Rahim send the address?").
 - Scheduled maintenance / scheduled broadcasts in the Admin Copilot.
-- Chat folders and smart filters (Unread, Groups, Calls) on the chat list.
+- Chat folders and smart filters (Unread, Groups, Calls) on the chat list — ✅ folders wired 2026-11-29 (see TODO §v7.0 wiring); Calls folder not built.
 - End-to-end encrypted cloud backup with a user passphrase.
 - Home-screen widgets (unread chats, quick AI) and app shortcuts for favourite contacts.
 - Automated UI tests on an emulator in CI for the call and notification flows.

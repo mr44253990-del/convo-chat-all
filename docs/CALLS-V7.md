@@ -130,3 +130,16 @@ CallScreenV7(
 - No Gradle build was run (per task constraints), so compilation is verified by inspection only — brace/paren balance checked, `return@` labels checked against their enclosing lambdas, and only WebRTC 125 APIs already used in the project (`getStats`, `RTCStatsCollectorCallback`, `createPeerConnection`, `createOffer`/`setLocalDescription`, `IceGatheringState.COMPLETE`) were used. A `./gradlew assembleDebug` is still needed before shipping.
 - No real-device call test was done; fast-connect timings (cache hit vs. cold TURN fetch) are unmeasured.
 - `DOZE_OR_BACKGROUND_RESTRICTED` is a reason the UI/callers can report when the FCM path indicates the callee device is doze/background-restricted; the engine does not detect Doze itself — it reports `TIMEOUT_30S` for an unanswered ring.
+
+## Wiring status — 2026-11-29
+
+Wired into the app (commit `e2dd4c9`): new `GroupCallScreenV7Host`
+(`call/GroupCallScreenV7Host.kt`) reuses the old screen's join logic and
+renders `GroupCallScreenV7`; MainActivity's `group_call` route points at it,
+and `CallEngine.warmUp` + `GroupCallEngine.warmUp` run in `onCreate`. The old
+`GroupCallScreen` is kept until this is verified on a real device. Honest
+gaps: no call-health data in `GroupCallEngine` (default `CallHealth`), no
+active-speaker detection, Audio/Video switch only upgrades audio → video.
+A Gradle build now runs in CI (the "no build was run" note above is stale
+for the wiring commits). Still NOT tested on a real phone: no 3+ phone group
+call, no audio → video switch, no fast-connect timing measurement.

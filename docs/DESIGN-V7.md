@@ -161,3 +161,16 @@ screen by screen:
    `ChatThemeGallery`).
 5. Verify on a real device: each of the 6 themes, light/dark glass, Bengali
    text at the largest font scale, TalkBack traversal, and the offline splash.
+
+## Wiring status — 2026-11-29
+
+Done (commits `0bbca54`, `0d05060`, `f91553d`): the app-theme picker shows
+exactly the 6 `CURATED_THEMES` with `themePreview()` display names and tile
+colours from the matching `MyApplicationTheme` schemes (the unqualified name
+first resolved to `ChatThemes.kt`'s same-named `List<String>` — now fully
+qualified as `com.ebchat.ui.theme.CURATED_THEMES`); Smart settings cards use
+`GlassCard`, Storage buttons use `GlassButton`, the empty chat list uses
+`EmptyState`. Deliberately NOT done: wrapping screen roots in
+`LiquidBackdrop` and replacing top bars with `FrostedTopBar` — those need
+per-screen layout rework and real-device checking. CI green on the wiring
+commits; NOT tested on a real phone (step 5 above still open).

@@ -163,3 +163,15 @@ are supplied.
   into the final object with an explicit `Content-Length`. If Supabase
   ever rejects that streamed assembly, `complete` returns HTTP 502 and
   the staged parts are kept, so the client can safely retry `complete`.
+
+## Wiring status — 2026-11-29
+
+Wired into the app (commits `5002cd5`, `6d5f481`): `ChatViewModel` creates one
+`ResumableUploadManager` per Storage Worker URL, restores interrupted uploads
+as PAUSED on start, and `sendResumableFile()` is used by the file picker and
+the scanned-document path; `ChatScreen` renders `ResumableUploadBubble` for
+active jobs of the open chat. Falls back to the single-shot path when the
+Storage Worker is not configured. Android Release CI green on the wiring
+commit (run 46238946083: validate + release-arm64, signed APK uploaded).
+Still NOT tested on a real phone: no > 95 MB upload, pause/kill/resume, or
+slow-connection check has been run on a device.

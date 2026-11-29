@@ -147,3 +147,16 @@ coordinator owns that wiring; this doc tells it exactly how.
 - `expiresAt` already existed on `Message` as `Long = 0L`, so it was kept
   as-is and **not** duplicated as `Long?`.
 - No secrets, keys or tokens are hard-coded anywhere in this work.
+
+## Wiring status — 2026-11-29
+
+Wired into the app (commits `6d5f481`, `0bbca54`, `0d05060`): Edit/Delete/
+Translate dialogs, view-once toggle + `ViewOnceBubble`, GIF/sticker picker,
+`ImageEditorDialog` for single photos, `VoiceTranscriptionSection`
+(`transcribe = null` — honestly reports that transcription needs an admin
+Groq key), and `ChatFolderTabs` on the chat list. Theme picker points at the
+6 `CURATED_THEMES` (see `docs/DESIGN-V7.md` wiring note for the
+`ChatThemes.kt` name-shadow fix). CI green (run 46238946083 for the ChatScreen
+commit; later commits re-ran the same pipeline). Still NOT tested on a real
+phone: view-once expiry, edit/delete windows, GIF search with a real Tenor
+key, and the image editor all need device checks.
