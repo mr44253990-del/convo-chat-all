@@ -85,11 +85,14 @@ import coil.compose.AsyncImage
 import com.ebchat.call.CallEngine
 import com.ebchat.security.PrivacyPreferences
 import com.ebchat.data.Message
+import com.ebchat.data.MessageActions
+import com.ebchat.data.UploadState
 import com.ebchat.data.User
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.google.firebase.auth.FirebaseAuth
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -180,6 +183,24 @@ fun ChatScreen(
     var translationMessage by remember { mutableStateOf<Message?>(null) }
     var translationText by remember { mutableStateOf("") }
     var translationLoading by remember { mutableStateOf(false) }
+
+    // v7 smart features (docs/SMART-FEATURES-V7.md): dialogs, view-once, image editor.
+    var showGifPicker by remember { mutableStateOf(false) }
+    var editDialogMessage by remember { mutableStateOf<Message?>(null) }
+    var deleteDialogMessage by remember { mutableStateOf<Message?>(null) }
+    var translateDialogMessage by remember { mutableStateOf<Message?>(null) }
+    var viewOnceArmed by remember { mutableStateOf(false) }
+    var viewOnceViewing by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingEditImage by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingEditImageUri by remember { mutableStateOf<Uri?>(null) }
+    // v7 resumable uploads (docs/UPLOADS-V7.md): active jobs of this chat only.
+    val resumableProgress by viewModel.resumableUploads.collectAsState()
+    val resumableJobs = remember(resumableProgress, recipient.uid) {
+        resumableProgress.values.filter {
+            viewModel.resumableJobRecipient(it.jobId) == recipient.uid &&
+                it.state != UploadState.DONE && it.state != UploadState.CANCELLED
+        }
+    }
 
     val visibleMessages = remember(messages, messageSearchQuery) {
         val query = messageSearchQuery.trim().lowercase()
@@ -424,10 +445,12 @@ fun ChatScreen(
                 recipientUser = recipient,
                 text = "",
                 imageUrl = publicUrl,
+                viewOnce = viewOnceArmed,
                 replyToId = reply?.messageId,
                 replyToText = reply?.text,
                 replyToSenderName = reply?.senderName
             )
+            viewOnceArmed = false
         }
     }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -475,6 +498,7 @@ fun ChatScreen(
                         recipientUser = recipient,
                         text = "",
                         imageUrl = url,
+                        viewOnce = if (index == 0) viewOnceArmed else false,
                         replyToId = if (index == 0) reply?.messageId else null,
                         replyToText = if (index == 0) reply?.text else null,
                         replyToSenderName = if (index == 0) reply?.senderName else null
@@ -483,6 +507,7 @@ fun ChatScreen(
                 }
             }
             if (caption.isNotBlank() && sent > 0) viewModel.sendMessage(recipientUser = recipient, text = caption)
+            viewOnceArmed = false
             albumProgress = null
             Toast.makeText(context, if (sent == images.size) "${if (sent == 1) "Photo" else "$sent photos"} sent" else "Sent $sent of ${images.size} photos", Toast.LENGTH_SHORT).show()
         }
@@ -497,11 +522,20 @@ fun ChatScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) uploadChatPhoto(bytes, uri.toString())
-            } catch (e: Exception) {
-                Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
+            // v7: single photos open the pre-send image editor (crop / rotate /
+            // draw / text / blur). Cancel closes the editor without sending;
+            // Send uploads the edited copy. Album bulk picks skip the editor.
+            val bitmap = loadBitmapForEditing(context, uri)
+            if (bitmap != null) {
+                pendingEditImage = bitmap
+                pendingEditImageUri = uri
+            } else {
+                try {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes != null) uploadChatPhoto(bytes, uri.toString())
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -521,27 +555,11 @@ fun ChatScreen(
         val mime = context.contentResolver.getType(uri)?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
-        // The file shows up in the chat right away as an uploading bubble; the composer stays usable.
-        val upId = viewModel.startOutgoingUpload("file", fileName, fileSize)
-        fun startFileUpload() {
-            viewModel.setFileUploadState(fileName, 0, 0L, active = true)
-            viewModel.uploadUriToSupabase(uri, fileName, mime, fileSize,
-                onProgress = { percent, eta ->
-                    viewModel.updateOutgoingUpload(upId, percent, eta)
-                    viewModel.setFileUploadState(fileName, percent, eta, active = true)
-                },
-                onSuccess = { url ->
-                    viewModel.setFileUploadState(fileName, 100, 0L, active = false)
-                    val wanted = viewModel.isOutgoingUploadActive(upId)
-                    viewModel.dismissOutgoingUpload(upId)
-                    if (wanted) viewModel.sendMessage(recipient, "", fileUrl = url, fileName = fileName, fileMimeType = mime, fileSize = fileSize)
-                },
-                onFailure = { error ->
-                    viewModel.setFileUploadState(fileName, 0, 0L, active = false)
-                    viewModel.failOutgoingUpload(upId, error) { startFileUpload() }
-                })
-        }
-        startFileUpload()
+        // v7: chunked resumable upload — no client size limit, pause/resume/
+        // retry in the bubble (docs/UPLOADS-V7.md). Falls back to the
+        // single-shot path with its own bubble when the Storage Worker is
+        // not configured.
+        viewModel.sendResumableFile(uri, fileName, mime, fileSize, recipient)
     }
 
     val sendScannedDocument: (Uri, String, String) -> Unit = { uri, fileName, mime ->
@@ -551,21 +569,8 @@ fun ChatScreen(
             val fileSize = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L } ?: -1L
             }.getOrDefault(-1L)
-            val upId = viewModel.startOutgoingUpload("file", fileName, fileSize)
-            fun uploadScan() {
-                viewModel.setFileUploadState(fileName, 0, 0L, active = true)
-                viewModel.uploadUriToSupabase(uri, fileName, mime, fileSize,
-                    onProgress = { percent, eta -> viewModel.updateOutgoingUpload(upId, percent, eta); viewModel.setFileUploadState(fileName, percent, eta, active = true) },
-                    onSuccess = { url ->
-                        viewModel.setFileUploadState(fileName, 100, 0L, active = false)
-                        val wanted = viewModel.isOutgoingUploadActive(upId)
-                        viewModel.dismissOutgoingUpload(upId)
-                        if (wanted) viewModel.sendMessage(recipient, "", fileUrl = url, fileName = fileName, fileMimeType = mime, fileSize = fileSize)
-                    },
-                    onFailure = { error -> viewModel.setFileUploadState(fileName, 0, 0L, active = false); viewModel.failOutgoingUpload(upId, error) { uploadScan() } }
-                )
-            }
-            uploadScan()
+            // v7: same resumable path as the file picker (docs/UPLOADS-V7.md).
+            viewModel.sendResumableFile(uri, fileName, mime, fileSize, recipient)
         }
     }
     val documentScanner = remember {
@@ -1251,6 +1256,18 @@ fun ChatScreen(
                             onCancel = { viewModel.dismissOutgoingUpload(up.id) }
                         )
                     }
+                    // v7 resumable uploads of this chat, with pause / resume / retry.
+                    items(resumableJobs, key = { it.jobId }) { progress ->
+                        ResumableUploadBubble(
+                            progress = progress,
+                            fileName = progress.fileName,
+                            accent = bubbleAccent ?: MaterialTheme.colorScheme.primary,
+                            onPause = { viewModel.pauseResumableUpload(progress.jobId) },
+                            onResume = { viewModel.resumeResumableUpload(progress.jobId) },
+                            onRetry = { viewModel.retryResumableUpload(progress.jobId) },
+                            onCancel = { viewModel.cancelResumableUpload(progress.jobId) }
+                        )
+                    }
                     items(visibleMessages.reversed(), key = { it.messageId }) { rawMsg ->
                         val msg = chatReactions[rawMsg.messageId]?.let { live -> rawMsg.copy(reactions = rawMsg.reactions + live) } ?: rawMsg
                         val entranceAnimate = remember(msg.messageId) { msg.timestamp > chatOpenedAt - 1500L && enteredMessageIds.add(msg.messageId) }
@@ -1271,14 +1288,33 @@ fun ChatScreen(
                             onReplySelect = { replyingToMessage = msg },
                             onEditSelect = {
                                 if (isSentByMe) {
-                                    editingMessage = msg
-                                    messageText = msg.text
+                                    // v7: dialog edit, gated by the 5-minute / sender rule.
+                                    val now = System.currentTimeMillis()
+                                    if (MessageActions.canEdit(msg, currentUserId, now)) editDialogMessage = msg
+                                    else Toast.makeText(
+                                        context,
+                                        MessageActions.editBlockedReason(msg, currentUserId, now) ?: "This message can no longer be edited",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
-                            onDeleteSelect = {
-                                if (PinnedMessages.get(context, recipient.uid)?.id == msg.messageId) PinnedMessages.unpin(context, recipient.uid)
-                                viewModel.deleteMessage(recipient.uid, msg.messageId)
+                            onDeleteSelect = { deleteDialogMessage = msg },
+                            onTranslateDialog = { translateDialogMessage = it },
+                            viewOnceViewingUrl = viewOnceViewing?.takeIf { it.first == msg.messageId }?.second,
+                            onViewOnceTap = { tapped ->
+                                if (tapped.senderId == currentUserId) {
+                                    Toast.makeText(context, "View-once photo — the recipient opens it once", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val url = tapped.imageUrl
+                                    if (url != null) {
+                                        // Persist the opened copy first, then show the
+                                        // in-memory URL (docs/SMART-FEATURES-V7.md).
+                                        viewModel.markViewOnceOpened(recipient.uid, tapped)
+                                        viewOnceViewing = tapped.messageId to url
+                                    }
+                                }
                             },
+                            onViewOnceDismissed = { viewOnceViewing = null },
                             onReactSelect = { reaction ->
                                 if (chatAppearance.animateReactions && !ConvoStickers.isSticker(reaction) && msg.reactions[currentUserId] != reaction) ReactionFx.fire(reaction)
                                 viewModel.addReaction(recipient.uid, msg.messageId, reaction)
@@ -1591,6 +1627,26 @@ fun ChatScreen(
                             }
                         }
                     }
+                    // v7 view-once: the next photo is opened exactly once, then it
+                    // expires for everyone (docs/SMART-FEATURES-V7.md).
+                    IconButton(onClick = { viewOnceArmed = !viewOnceArmed }, modifier = Modifier.size(36.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (viewOnceArmed) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = if (viewOnceArmed) "View once on" else "View once off",
+                                tint = if (viewOnceArmed) composerAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (viewOnceArmed) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).size(13.dp).clip(CircleShape).background(composerAccent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("1", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
 
                     // Hold to record; release or slide up to send, slide down to cancel.
                     AnimatedVisibility(visible = !hasText || isRecording) {
@@ -1867,6 +1923,9 @@ fun ChatScreen(
     if (showAttachmentMenu) {
         val attachActions = buildList {
             add(AttachAction("photo", "Gallery", Icons.Default.Image, listOf(Color(0xFF7C4DFF), Color(0xFFB388FF))))
+            // v7: GIFs (Tenor search needs an admin-configured key; without it
+            // the picker says so) + built-in Convo stickers, no key needed.
+            add(AttachAction("gif", "GIFs", Icons.Default.EmojiEmotions, listOf(Color(0xFFFFB03A), Color(0xFFFFD54F))))
             add(AttachAction("camera", "Camera", Icons.Default.PhotoCamera, listOf(Color(0xFFFF4081), Color(0xFFFF80AB))))
             add(AttachAction("file", "Document", Icons.Default.Description, listOf(Color(0xFF2979FF), Color(0xFF82B1FF))))
             add(AttachAction("scan", "Scan to PDF", Icons.Default.Description, listOf(Color(0xFF00897B), Color(0xFF4DB6AC))))
@@ -1886,6 +1945,7 @@ fun ChatScreen(
             showAttachmentMenu = false
             when (key) {
                 "photo" -> multiPhotoLauncher.launch("image/*")
+                "gif" -> showGifPicker = true
                 "camera" -> runCatching {
                     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
                     val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
@@ -1923,6 +1983,129 @@ fun ChatScreen(
                 }
             }
         }
+    }
+    // v7 smart features: edit / delete / translate / GIF / image-editor /
+    // view-once viewer dialogs (docs/SMART-FEATURES-V7.md).
+    editDialogMessage?.let { target ->
+        EditMessageDialog(
+            message = target,
+            currentUserId = currentUserId,
+            onSave = { newText ->
+                editDialogMessage = null
+                viewModel.editMessage(recipient.uid, target.messageId, newText)
+            },
+            onDismiss = { editDialogMessage = null }
+        )
+    }
+    deleteDialogMessage?.let { target ->
+        DeleteMessageDialog(
+            message = target,
+            currentUserId = currentUserId,
+            onDelete = { choice ->
+                deleteDialogMessage = null
+                if (PinnedMessages.get(context, recipient.uid)?.id == target.messageId) PinnedMessages.unpin(context, recipient.uid)
+                when (choice) {
+                    DeleteChoice.FOR_EVERYONE -> viewModel.deleteMessageForEveryone(recipient.uid, target)
+                    DeleteChoice.FOR_ME -> viewModel.hideMessageForMe(target.messageId)
+                }
+            },
+            onDismiss = { deleteDialogMessage = null }
+        )
+    }
+    translateDialogMessage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { translateDialogMessage = null },
+            title = { Text(tr("Translate message")) },
+            text = {
+                MessageTranslateSection(
+                    message = target,
+                    translate = { text, lang, cb ->
+                        viewModel.askAssistant(
+                            "Translate the following chat message into natural ${lang.label}. Return only the translation, preserving names, numbers, links, and formatting:\n\n$text",
+                            emptyList()
+                        ) { result ->
+                            val cleaned = result.trim()
+                            if (cleaned.isBlank() || cleaned.contains("not configured", ignoreCase = true)) {
+                                cb(Result.failure(IllegalStateException("Translation is not available right now")))
+                            } else cb(Result.success(cleaned))
+                        }
+                    },
+                    onTranslated = { updated -> viewModel.updateMessage(updated, recipient.uid) }
+                )
+            },
+            confirmButton = { TextButton(onClick = { translateDialogMessage = null }) { Text(tr("Close")) } }
+        )
+    }
+    if (showGifPicker) {
+        Dialog(onDismissRequest = { showGifPicker = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 580.dp)
+            ) {
+                Column(Modifier.padding(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("GIFs & stickers", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        IconButton(onClick = { showGifPicker = false }) { Icon(Icons.Default.Close, "Close") }
+                    }
+                    GifStickerPicker(
+                        modifier = Modifier.fillMaxWidth().height(500.dp),
+                        onGifSelected = { gif ->
+                            showGifPicker = false
+                            viewModel.sendMessage(recipient, "", imageUrl = gif.gifUrl)
+                        },
+                        onStickerSelected = { token ->
+                            showGifPicker = false
+                            viewModel.sendMessage(recipient, text = token)
+                        }
+                    )
+                }
+            }
+        }
+    }
+    pendingEditImage?.let { bitmap ->
+        ImageEditorDialog(
+            bitmap = bitmap,
+            onSend = { edited ->
+                val uri = pendingEditImageUri
+                pendingEditImage = null
+                pendingEditImageUri = null
+                uiScope.launch(Dispatchers.IO) {
+                    val stream = ByteArrayOutputStream()
+                    edited.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+                    val bytes = stream.toByteArray()
+                    withContext(Dispatchers.Main) { uploadChatPhoto(bytes, uri?.toString()) }
+                }
+            },
+            onDismiss = { pendingEditImage = null; pendingEditImageUri = null }
+        )
+    }
+    viewOnceViewing?.let { (_, url) ->
+        // The opened copy is already persisted (markViewOnceOpened) before the
+        // image is shown; the URL lives only in this in-memory state, and the
+        // window is FLAG_SECURE while the viewer is open.
+        val activity = context as? android.app.Activity
+        DisposableEffect(url) {
+            activity?.let { applyViewOnceSecure(it) }
+            onDispose { activity?.let { clearViewOnceSecure(it) } }
+        }
+        AlertDialog(
+            onDismissRequest = { viewOnceViewing = null },
+            title = { Text("View once") },
+            text = {
+                AsyncImage(
+                    model = url,
+                    contentDescription = "View-once photo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(12.dp))
+                )
+            },
+            confirmButton = { TextButton(onClick = { viewOnceViewing = null }) { Text(tr("Close")) } }
+        )
     }
     if (showLocationSheet) {
         LocationShareSheet(
@@ -2122,6 +2305,10 @@ fun MessageBubbleItem(
     onImageDelivered: (String) -> Unit = {},
     onForward: () -> Unit,
     onTranslate: (Message) -> Unit = {},
+    onTranslateDialog: (Message) -> Unit = {},
+    viewOnceViewingUrl: String? = null,
+    onViewOnceTap: (Message) -> Unit = {},
+    onViewOnceDismissed: () -> Unit = {},
     onSaveMessage: () -> Unit = {},
     onPinMessage: () -> Unit = {},
     onRemindMessage: () -> Unit = {},
@@ -2331,8 +2518,18 @@ fun MessageBubbleItem(
                         )
                     }
 
-                    // Render Chat image if present
-                    if (!message.imageUrl.isNullOrBlank()) {
+                    // Render Chat image if present — view-once photos show the
+                    // tap-to-view tile instead, and never render from the stored
+                    // URL once opened (docs/SMART-FEATURES-V7.md).
+                    if (message.viewOnce) {
+                        ViewOnceBubble(
+                            message = message,
+                            viewingUrl = viewOnceViewingUrl,
+                            onTapToView = onViewOnceTap,
+                            onViewingDismissed = onViewOnceDismissed
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    } else if (!message.imageUrl.isNullOrBlank()) {
                         AdaptiveChatImage(url = message.imageUrl, onClick = { showImageViewer = true })
                         Spacer(modifier = Modifier.height(6.dp))
                     }
@@ -2340,6 +2537,11 @@ fun MessageBubbleItem(
                     // Render Voice message if present
                     if (!message.voiceUrl.isNullOrBlank()) {
                         VoicePlayerBubble(voiceUrl = message.voiceUrl, durationSec = message.voiceDurationSec ?: 0, onPlaybackStarted = onVoicePlayed, accent = if (isSentByMe) palette.text else palette.accent, contentColor = palette.text)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        // v7: voice-to-text. transcribe is null on purpose — no
+                        // Groq key is configured in the app, so the section
+                        // honestly says transcription needs an admin key.
+                        VoiceTranscriptionSection(voiceUrl = message.voiceUrl, messageId = message.messageId, transcribe = null)
                         Spacer(modifier = Modifier.height(4.dp))
                     }
 
@@ -2533,11 +2735,11 @@ fun MessageBubbleItem(
             }
             if (message.text.isNotBlank() && AppFeatureFlags.aiEnabled.collectAsState().value) {
                 DropdownMenuItem(
-                    text = { Text(tr("Translate to Bengali (AI)")) },
+                    text = { Text(tr("Translate…")) },
                     leadingIcon = { Icon(Icons.Default.Translate, null, tint = MaterialTheme.colorScheme.primary) },
                     onClick = {
                         showMenu = false
-                        onTranslate(message)
+                        onTranslateDialog(message)
                     }
                 )
             }
