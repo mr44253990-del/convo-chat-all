@@ -71,12 +71,22 @@ implemented — they have no usable live video API (Mazwai is shut down).
 | Cache/players | `app/src/main/java/com/ebchat/video/VideoPlayerManager.kt` (250 MB, 2-player pool, `provider:id` cache key, `evictCacheKey`) |
 | Local state | `AppDatabase.kt` — Room v15, `reel_likes` + `reel_seen`, `MIGRATION_14_15` |
 | Admin | `FlagshipConfig.onlineReelsEnabled` + `onlineReelsProvidersJson` (JSON, never a key), `AdminControlCenterScreen.kt` Reels card, `HomeScreen.kt` tab 6, `WorkerRouter` “reels” service, `WorkerHealth.REQUIRED_API_VERSION` 56 |
-| Tests | `app/src/test/java/com/ebchat/reels/ReelsFeedPlannerTest.kt` (11 tests) |
+| Tests | `app/src/test/java/com/ebchat/reels/ReelsFeedPlannerTest.kt` (11 tests — **written but NOT executed anywhere yet**, see limits below) |
 
 ## Known limits (honest)
 
 - **Not tested on a real phone.** CI compiles release Kotlin and runs the
   Worker tests; no Infinix/emulator playback check has been done.
+- **JVM unit tests do not run in CI (pre-existing project condition, Phase A
+  scope).** This project (AGP 9.1.1, debug variant disabled) registers no
+  runnable unit-test task: `testDebugUnitTest` and `testReleaseUnitTest` do
+  not exist, and `:app:test --dry-run` shows an empty graph (`:app:test
+  SKIPPED`). The pre-existing test sources do not even compile as a set
+  (`GreetingScreenshotTest` references a `Greeting` composable that does not
+  exist; `ExampleRobolectricTest` expects the wrong app name — both already
+  noted in the plan §1.6). The 11 Reels tests are written to run once Phase A
+  fixes the test setup; until then the Worker node tests (6/6, in CI) are the
+  executed safety net for the feed/fallback logic.
 - Coverr's auth header (`x-api-key`) and pagination params are from the
   docs, not a live check — the research file lists this as “verify before
   integration”. If Coverr answers 401, the feed falls back and the tab shows
