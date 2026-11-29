@@ -101,7 +101,13 @@ class CallHealthMonitor {
     /** Latest health snapshot; [CallHealth.rttMs] is null until the first sample. */
     val health: StateFlow<CallHealth> = _health.asStateFlow()
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    // Lazily created: constructing a monitor must not need the main looper, so
+    // plain-JVM unit tests can exercise classify() without Robolectric (and a
+    // monitor that never starts never touches the looper at all). start() is
+    // the only path that needs the handler.
+    private var mainHandler: Handler? = null
+    private fun mainHandler(): Handler =
+        mainHandler ?: Handler(Looper.getMainLooper()).also { mainHandler = it }
     private var peerProvider: (() -> PeerConnection?)? = null
     private var sampling = false
     private var lastPacketsLost = 0L
@@ -111,7 +117,7 @@ class CallHealthMonitor {
         override fun run() {
             if (!sampling) return
             sampleNow()
-            mainHandler.postDelayed(this, SAMPLE_INTERVAL_MS)
+            mainHandler().postDelayed(this, SAMPLE_INTERVAL_MS)
         }
     }
 
@@ -126,7 +132,7 @@ class CallHealthMonitor {
         sampling = true
         lastPacketsLost = 0L
         lastPacketsReceived = 0L
-        mainHandler.post(sampler)
+        mainHandler().post(sampler)
     }
 
     /** Stops sampling. Safe to call when not sampling. */
@@ -134,7 +140,7 @@ class CallHealthMonitor {
     fun stop() {
         sampling = false
         peerProvider = null
-        mainHandler.removeCallbacks(sampler)
+        mainHandler?.removeCallbacks(sampler)
     }
 
     /** Takes one stats sample right now (also used by the periodic sampler). */

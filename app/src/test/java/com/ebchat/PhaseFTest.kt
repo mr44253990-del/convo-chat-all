@@ -15,7 +15,7 @@ import org.junit.Test
  * screenshot guard and group-call health classification (plan §8.4, §9).
  *
  * JVM-only: no Firebase, no emulator, no phone. They run in CI
- * (`:app:testDebugUnitTest`, added to the validate job by this phase).
+ * (`:app:testReleaseUnitTest`, added to the validate job by Phase A).
  */
 class PhaseFTest {
 
