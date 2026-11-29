@@ -12,7 +12,6 @@
  */
 
 const VERSION = "1.0.0";
-const ADMIN_EMAIL = "mr4425390@gmail.com";
 const AUTH_SCOPE = "https://www.googleapis.com/auth/datastore";
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const BUCKET_DEFINITIONS = Object.freeze([
@@ -420,9 +419,8 @@ async function authenticateAdmin(request, env) {
 }
 
 function isAdminCaller(caller, env) {
-  const email = String(caller?.email || "").trim().toLowerCase().replace(/\.+$/, "");
-  const configured = String(env.ADMIN_EMAIL || ADMIN_EMAIL).trim().toLowerCase().replace(/\.+$/, "");
-  return email === configured;
+  // Admin is granted server-side with the Firebase Auth Custom Claim `admin: true`.
+  return caller?.admin === true;
 }
 
 async function verifyFirebaseIdToken(request, projectId) {

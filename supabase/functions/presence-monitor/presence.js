@@ -11,11 +11,10 @@
  * Secrets (Supabase Edge Function secrets, never in Git/Android):
  *   FIREBASE_SERVICE_ACCOUNT  full service-account JSON
  *   PRESENCE_CRON_SECRET      long random string, also stored in Supabase Vault for cron
- *   ADMIN_EMAIL (optional)    defaults to the Convo admin account
+ *   Admin access uses the Firebase Auth Custom Claim `admin: true`, set server-side.
  */
 
 export const VERSION = "3.0.0-supabase";
-const ADMIN_EMAIL = "mr4425390@gmail.com";
 const AUTH_SCOPE = "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging";
 // A device that acknowledged a probe/push is shown as Active for one probe cycle
 // (5 min) plus 1 min of FCM delivery jitter. Same window as the Android lease.
@@ -226,9 +225,8 @@ export async function authenticateUser(request, env) {
 export async function authenticateAdmin(request, env) {
   const auth = await authenticateUser(request, env);
   if (!auth.ok) return auth;
-  const email = String(auth.caller.email || "").trim().toLowerCase().replace(/\.+$/, "");
-  const configuredAdmin = String(env.ADMIN_EMAIL || ADMIN_EMAIL).trim().toLowerCase().replace(/\.+$/, "");
-  if (email !== configuredAdmin) return { ok: false, response: jsonResponse({ error: "Admin only" }, 403) };
+  // Admin is granted server-side with the Firebase Auth Custom Claim `admin: true`.
+  if (auth.caller?.admin !== true) return { ok: false, response: jsonResponse({ error: "Admin only" }, 403) };
   return auth;
 }
 

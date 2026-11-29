@@ -1,6 +1,6 @@
-> **v5.7 note:** the browser (web) version has been removed. The `web-companion/` folder and its deploy script are no longer in the repository and the app no longer links to it. Sections below that mention the web app describe earlier releases.
+# Convo Chat v7.0 (ফায়ারচ্যাট) — Setup & Configuration Guide
 
-# Convo Chat (ফায়ারচ্যাট) Setup & Configuration Guide
+> **v7.0 (Phase 0 done):** Android-only — there is **no web version**. Package is `com.ebchat` (versionCode 76, versionName `7.0.0`). Admin access is a Firebase Custom Claim (`admin: true`) set server-side, never an e-mail address. Fake profiles are gone. `google-services.json` is **not** in this repo — see [docs/SETUP-SECRETS.md](docs/SETUP-SECRETS.md) for secrets setup.
 
 ## Premium Aurora UI
 
@@ -44,15 +44,13 @@ export FIREBASE_SERVICE_ACCOUNT_FILE='/absolute/path/to/a-fresh-service-account.
 
 The new `firechat-fcm-worker.js` supports public health diagnostics and authenticated POST delivery. Use `./test-firechat-worker.sh` for cURL-based health/authenticated tests. Never put either credential in these scripts.
 
-### Web-first profile
+### In-app profile — no web version
 
-The companion Worker (`https://convo-chat-companion.mr4425390.workers.dev`) also serves the web app at `web-companion/site/`, and every profile now opens on the web first:
+There is **no web version** of Convo Chat in v7.0. Profiles open inside the Android app through the `convochat://profile?uid=<uid>` deep link:
 
-- **Worker public profile page** (`/profile?uid=<uid>`): cover art, floating avatar with an inline camera pick, badges (moderator / premium / profile type), bio, professional title, pronouns, friend/follower/following counters, and a gradient link card. The primary action is **Open in Convo Web**; the Android app deep link is the secondary fallback.
-- **Android profile** (`Settings → Profile details`): a "Your web profile" card that opens the browser version or copies the shareable link in one tap, plus an "Open web profile" entry in the profile menu.
-- **Web profile** (`web-companion/site/`): edit profile (name, bio, title, pronouns), photo change (browser square center-crop → R2 upload → shared `profileImageUrl` across phone, web, and public page), copyable public link (`/profile/link`) with native share, grouped notification and privacy rows, and session management (`/web-pair/sessions` → revoke one or all browser sessions).
-
-New Worker routes: `POST /web-pair/profile/avatar`, `POST /web-pair/profile/link`, and an extended `POST /web-pair/profile/save` (accepts `professionalTitle`, `pronouns`, `profileImageUrl`). `webPairMe` returns cover image, title, pronouns, profile type, role, `createdAt`, and counters.
+- **Android profile** (`Settings → Profile details`): a "Your Convo profile" card that copies or shares the in-app profile link in one tap.
+- **Profile links and QR codes** use the `convochat://profile?uid=<uid>` deep link — scanning a personal QR in Convo Chat opens the profile in the app.
+- The Cloudflare Worker API (`https://convo-chat-companion.mr4425390.workers.dev`) still serves push / AI / admin APIs for the Android app. It no longer serves any web pages: the `/web-pair/*`, `/profile` and `/post/` web routes are gone, and the old Cloudflare Pages site must be deleted manually — see [docs/SETUP-SECRETS.md](docs/SETUP-SECRETS.md).
 
 The Google button first uses `GetSignInWithGoogleOption` and falls back to `GetGoogleIdOption` for OEM Credential Manager compatibility. The repository now uses one stable debug keystore so CI fingerprints no longer change on every build. Add these fingerprints to Firebase Android app `com.ebchat`, enable Authentication → Google, then download a fresh `google-services.json` (it must contain an Android OAuth `client_type: 1` entry):
 
@@ -61,7 +59,7 @@ Debug SHA-1:   92:1B:62:30:48:C5:93:25:09:A5:F7:F9:05:95:83:90:9A:92:AF:F0
 Debug SHA-256: 73:4D:2E:06:28:37:1E:DB:E5:D5:AD:1C:86:6D:CE:99:72:6E:E7:BC:D4:9B:0B:E4:4E:4B:DF:B6:F1:54:43:4F
 ```
 
-Release SHA values must also be added from the real release keystore. The currently checked-in `google-services.json` has only Web OAuth `client_type: 3`, so Firebase Console configuration and a fresh download are mandatory.
+Release SHA values must also be added from the real release keystore. `google-services.json` is **not** checked into this repo (see [docs/SETUP-SECRETS.md](docs/SETUP-SECRETS.md)) — download a fresh copy from the Firebase Console for Android app `com.ebchat`; it must contain an Android OAuth `client_type: 1` entry.
 
 ### Text-only posts
 
@@ -134,7 +132,7 @@ Remote Supabase media files are intentionally not deleted during acknowledgement
 ১. **ফায়ারবেস কনসোলে যান**: [Firebase Console](https://console.firebase.google.com/)-এ গিয়ে একটি নতুন প্রজেক্ট তৈরি করুন।
 ২. **অ্যান্ড্রয়েড অ্যাপ যুক্ত করুন**: প্রজেক্টে অ্যান্ড্রয়েড আইকন সিলেক্ট করে নতুন অ্যাপ যুক্ত করুন।
    - **Package Name (Application ID)**: আপনার অ্যাপের প্যাকেজ নেম ব্যবহার করুন। এই অ্যাপে প্যাকেজ নেমটি কনফিগার করা আছে:
-     `com.aistudio.firechat.nzvjqp`
+     `com.ebchat`
 ৩. **`google-services.json` ডাউনলোড করুন**: কনফিগারেশন শেষে `google-services.json` ফাইলটি ডাউনলোড করে আপনার অ্যান্ড্রোয়েড প্রজেক্টের এই ফোল্ডারে পেস্ট করুন:
    `[Project Root]/app/google-services.json`
 

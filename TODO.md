@@ -1,3 +1,25 @@
+# Convo Chat 7.0 — plan & status (A → Z)
+
+## v7.0 Phase 0 — done
+
+Security + cleanup phase. No behaviour changes beyond what is listed here.
+
+- ✅ **Package rename:** `com.example` → `com.ebchat` everywhere (167 files, 560 replacements) — `namespace = "com.ebchat"`, `applicationId = "com.ebchat"`, version **7.0.0 (code 76)**.
+- ✅ **Web version fully removed:** `/web-pair/*`, `/profile` and `/post/` web routes and all web helpers deleted from `cloudflare-worker.js` and `firechat-fcm-worker.js`; `test-web-companion-worker.mjs` deleted; web intent-filters removed from `AndroidManifest.xml` (only `convochat://` deep links remain); profile/post links and QR codes now use `convochat://profile?uid=` / `convochat://post/` in-app links; `DeviceLoginScreen` and the `device_login` route deleted. The Worker API host (`convo-chat-companion.mr4425390.workers.dev`) still serves push / AI / admin for Android. Old Cloudflare Pages site must be deleted manually — see `docs/SETUP-SECRETS.md`.
+- ✅ **Admin by Custom Claim:** every hardcoded admin-e-mail check replaced by `request.auth.token.admin == true` (Firestore), `auth.token.admin === true` (RTDB) and `caller.admin === true` (Workers / presence / storage). Admin is granted server-side only, never by e-mail. Zero hardcoded admin e-mail remains in code or rules.
+- ✅ **RTDB `contains(uid)` substring bug fixed:** 13 occurrences now check the chat's `members` map instead of substring-matching the chat ID.
+- ✅ **Firestore owner-only rule added:** `users/{uid}/private/{document=**}` is owner-only.
+- ✅ **Fake profiles deleted:** `FakeProfileManager.kt` removed with its admin UI entry; no fake data is created anywhere.
+- ✅ **Secrets hygiene:** `app/google-services.json` deleted from the repo and added to `.gitignore` (with `*.jks`); new guide `docs/SETUP-SECRETS.md` (Bengali + English).
+- ✅ **README rewritten for v7** (no web, `com.ebchat`, setup-secrets link).
+
+Known leftovers (honest, not faked):
+- `database.rules.json` still has one `$chatId.contains($uid)` in the `chats/$chatId/members/$uid` `.validate` rule — it validates that a member UID is embedded in a 1:1 chat ID, not an `auth.uid` check.
+- `/media/f/` `allowedPrefixes` in the Workers still lists the R2 key prefix `"web_site/"` (a storage prefix, not a route).
+- `tools/worker-tests/run.mjs` now asserts the web routes are gone (404) and admin gating uses the `admin:true` claim.
+
+---
+
 # Convo Chat 5.0 "Nova" — plan & status (A → Z)
 
 Branch: `feature/nova-2050-mega-update` · version 5.0.0 (code 63) · Worker API 55

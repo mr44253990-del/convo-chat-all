@@ -5,10 +5,10 @@
     "config": {
       ".read": "auth != null",
       "app_settings": {
-        ".write": "auth != null && auth.token.email === 'mr4425390@gmail.com'"
+        ".write": "auth != null && auth.token.admin === true"
       },
       "flagship": {
-        ".write": "auth != null && auth.token.email === 'mr4425390@gmail.com'"
+        ".write": "auth != null && auth.token.admin === true"
       }
     },
     "profileViews": {
@@ -28,25 +28,25 @@
     },
     "typing": {
       "$chatId": {
-        ".read": "auth != null && $chatId.contains(auth.uid)",
+        ".read": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true"
         }
       }
     },
     "voiceRecording": {
       "$chatId": {
-        ".read": "auth != null && $chatId.contains(auth.uid)",
+        ".read": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true"
         }
       }
     },
     "uploads": {
       "$chatId": {
-        ".read": "auth != null && $chatId.contains(auth.uid)",
+        ".read": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true"
         }
       }
     },
@@ -70,7 +70,7 @@
       "$recipientUid": {
         ".read": "auth != null && auth.uid === $recipientUid",
         "$chatId": {
-          ".write": "auth != null && $chatId.contains(auth.uid)",
+          ".write": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
           "$messageId": {
             ".validate": "newData.hasChild('seen') || newData.hasChild('delivered')"
           }
@@ -88,8 +88,8 @@
     },
     "chat_settings": {
       "$chatId": {
-        ".read": "auth != null && $chatId.contains(auth.uid)",
-        ".write": "auth != null && $chatId.contains(auth.uid)",
+        ".read": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
+        ".write": "auth != null && root.child('chats').child($chatId).child('members').child(auth.uid).val() === true",
         "theme": {
           ".validate": "newData.isString() && newData.val().length <= 32"
         },
@@ -100,16 +100,16 @@
     },
     "chats": {
       "$chatId": {
-        ".read": "auth != null && ($chatId.contains(auth.uid) || data.child('members').child(auth.uid).val() === true)",
-        ".write": "auth != null && ($chatId.contains(auth.uid) || data.child('members').child(auth.uid).val() === true || newData.child('members').child(auth.uid).val() === true)",
+        ".read": "auth != null && data.child('members').child(auth.uid).val() === true",
+        ".write": "auth != null && (data.child('members').child(auth.uid).val() === true || newData.child('members').child(auth.uid).val() === true)",
         "members": {
           "$uid": {
             ".validate": "$uid === auth.uid || $chatId.contains($uid)"
           }
         },
         "messages": {
-          ".read": "auth != null && ($chatId.contains(auth.uid) || data.parent().child('members').child(auth.uid).val() === true)",
-          ".write": "auth != null && ($chatId.contains(auth.uid) || data.parent().child('members').child(auth.uid).val() === true)",
+          ".read": "auth != null && data.parent().child('members').child(auth.uid).val() === true",
+          ".write": "auth != null && data.parent().child('members').child(auth.uid).val() === true",
           ".indexOn": [
             "timestamp"
           ],

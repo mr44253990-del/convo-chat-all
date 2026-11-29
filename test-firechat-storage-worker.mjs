@@ -61,7 +61,7 @@ globalThis.fetch = async (input, init = {}) => {
 function base64url(value) {
   return Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
 }
-function firebaseIdToken({ uid, email }) {
+function firebaseIdToken({ uid, email, admin }) {
   const header = base64url({ alg: "RS256", typ: "JWT", kid: "test-firebase-key" });
   const now = Math.floor(Date.now() / 1000);
   const payload = base64url({
@@ -69,6 +69,7 @@ function firebaseIdToken({ uid, email }) {
     iss: `https://securetoken.google.com/${projectId}`,
     sub: uid,
     email,
+    ...(admin === true ? { admin: true } : {}),
     iat: now,
     exp: now + 3600
   });
@@ -104,7 +105,7 @@ try {
   assert.equal(unauthorized.status, 401, "uploads must require a Firebase ID token");
 
   const userToken = firebaseIdToken({ uid: "user-123", email: "user@example.com" });
-  const adminToken = firebaseIdToken({ uid: "admin-uid", email: "mr4425390@gmail.com" });
+  const adminToken = firebaseIdToken({ uid: "admin-uid", admin: true });
 
   const tested = await storageWorker.fetch(request("/admin/storage/test", { token: adminToken, body: { createMissingBuckets: true } }), env);
   const testedBody = await tested.json();

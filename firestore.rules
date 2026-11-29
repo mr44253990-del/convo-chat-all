@@ -3,7 +3,9 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function owner(uid) { return signedIn() && request.auth.uid == uid; }
-    function isAdmin() { return signedIn() && request.auth.token.email == 'mr4425390@gmail.com'; }
+    // Admin is granted server-side with the Firebase Auth Custom Claim `admin: true`
+    // (set with the Admin SDK / a Worker). Never identify the admin by e-mail address.
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
     // Sub-admins (staff): the admin sets users/{uid}.staffRole = 'sub_admin' + staffPermissions.
     function staffCan(permission) {
       return signedIn() && (isAdmin() || (
@@ -17,7 +19,7 @@ service cloud.firestore {
         && request.resource.data.get('staffRole', '') == ''
         && request.resource.data.get('staffPermissions', []).size() == 0
         && request.resource.data.get('mfaEnabled', false) == false
-        && (request.resource.data.role == null || request.resource.data.role == 'user' || request.auth.token.email == 'mr4425390@gmail.com')
+        && (request.resource.data.role == null || request.resource.data.role == 'user' || isAdmin())
         && (request.resource.data.isPremium == null || request.resource.data.isPremium == false ||
           (request.resource.data.isPremium == true && request.resource.data.premiumPlan == 'trial'
             && request.resource.data.premiumTrialClaimed == true && request.resource.data.premiumSource == 'signup_trial'
@@ -32,7 +34,7 @@ service cloud.firestore {
           && request.resource.data.forceLogoutAt is int
           && request.resource.data.forceLogoutAt > resource.data.get('forceLogoutAt', 0)
           && request.resource.data.forceLogoutAt <= request.time.toMillis() + 120000)
-        || request.auth.token.email == 'mr4425390@gmail.com'
+        || isAdmin()
         // Sub-admins: profile moderation with "users", Premium changes with "premium"; never other staff.
         || (staffCan('users') && resource.data.get('staffRole', '') == '' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'username', 'profileImageUrl', 'coverImageUrl', 'bio', 'forceLogoutAt']))
         || (staffCan('premium') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPremium', 'premiumPlan', 'premiumUntil', 'premiumApprovedAt', 'premiumSource']))
@@ -53,6 +55,12 @@ service cloud.firestore {
           && request.resource.data.actorId == request.auth.uid
           && request.resource.data.ownerId == uid;
       }
+    }
+
+    // Private per-user data (contact details, device info, ...): only the owner.
+    // The public profile doc users/{uid} must never hold e-mail / phone data.
+    match /users/{uid}/private/{document=**} {
+      allow read, write: if owner(uid);
     }
 
     // Notes are separate from the broadly readable profile doc so this rule can enforce friends-only access.
@@ -121,7 +129,7 @@ service cloud.firestore {
     // select a profile photo before account creation. It must never contain a secret key.
     match /app_config/storage {
       allow read: if true;
-      allow write: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com';
+      allow write: if signedIn() && isAdmin();
     }
 
     // Admin-only secrets (AI provider API keys). Never readable by regular users; the
@@ -134,7 +142,7 @@ service cloud.firestore {
     }
 
     match /admin_secrets/{documentId} {
-      allow read, write: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com';
+      allow read, write: if signedIn() && isAdmin();
     }
 
     // Live location shares: the sender writes, both chat members read.
@@ -158,10 +166,10 @@ service cloud.firestore {
     // holds public URLs and labels.
     match /chatBackgrounds/{backgroundId} {
       allow read: if signedIn();
-      allow create, update: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com'
+      allow create, update: if signedIn() && isAdmin()
         && request.resource.data.url is string && request.resource.data.url.matches('https://.*')
         && request.resource.data.name is string && request.resource.data.name.size() <= 60;
-      allow delete: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com';
+      allow delete: if signedIn() && isAdmin();
     }
 
     match /feature_requests/{requestId} {
@@ -184,20 +192,20 @@ service cloud.firestore {
     // aggregate counters, and each vote document is readable by its voter and the admin.
     match /polls/{pollId} {
       allow read: if signedIn();
-      allow create, delete: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com';
+      allow create, delete: if signedIn() && isAdmin();
       allow update: if signedIn() && (
-        request.auth.token.email == 'mr4425390@gmail.com'
+        isAdmin()
         || (resource.data.active == true
             && resource.data.endsAt > request.time.toMillis()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['counts', 'totalVotes']))
       );
       match /votes/{voterId} {
-        allow read: if signedIn() && (request.auth.uid == voterId || request.auth.token.email == 'mr4425390@gmail.com');
+        allow read: if signedIn() && (request.auth.uid == voterId || isAdmin());
         allow create, update: if owner(voterId)
           && request.resource.data.optionIndex is int
           && get(/databases/$(database)/documents/polls/$(pollId)).data.active == true
           && get(/databases/$(database)/documents/polls/$(pollId)).data.endsAt > request.time.toMillis();
-        allow delete: if signedIn() && request.auth.token.email == 'mr4425390@gmail.com';
+        allow delete: if signedIn() && isAdmin();
       }
     }
 

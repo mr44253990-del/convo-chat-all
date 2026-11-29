@@ -11,7 +11,6 @@
  */
 
 const VERSION = "2.0.0";
-const ADMIN_EMAIL = "mr4425390@gmail.com";
 const AUTH_SCOPE = "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging";
 const ACTIVE_GRACE_MS = 12 * 60 * 1000;
 const ONLINE_LEASE_MS = 5 * 60 * 1000;
@@ -333,9 +332,8 @@ async function authenticateUser(request, env) {
 async function authenticateAdmin(request, env) {
   const auth = await authenticateUser(request, env);
   if (!auth.ok) return auth;
-  const email = String(auth.caller.email || "").trim().toLowerCase().replace(/\.+$/, "");
-  const configuredAdmin = String(env.ADMIN_EMAIL || ADMIN_EMAIL).trim().toLowerCase().replace(/\.+$/, "");
-  if (email !== configuredAdmin) return { ok: false, response: jsonResponse({ error: "Admin only" }, 403) };
+  // Admin is granted server-side with the Firebase Auth Custom Claim `admin: true`.
+  if (auth.caller?.admin !== true) return { ok: false, response: jsonResponse({ error: "Admin only" }, 403) };
   return auth;
 }
 

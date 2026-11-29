@@ -23,3 +23,5 @@ supabase/.env
 supabase/.temp/
 supabase/.branches/
 service-account*.json
+app/google-services.json
+*.jks
