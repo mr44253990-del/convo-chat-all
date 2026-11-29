@@ -79,8 +79,10 @@ jobs:
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
 
+      # The debug variant is disabled in app/build.gradle.kts (production-only
+      # project), so there is no testDebugUnitTest task — run the release one.
       - name: Run unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest
 
   release-arm64:
     needs: validate
