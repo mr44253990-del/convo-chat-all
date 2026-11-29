@@ -303,25 +303,6 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
     }
 }
 
-/** v7.1 Phase F (§8.4): one compact card — what you get, price in BDT, trial. */
-@Composable
-private fun PremiumAtAGlanceCard(config: FlagshipConfig) {
-    Card(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("এক নজরে", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
-            Text("Verified ব্যাজ • কাস্টম চ্যাট থিম • অ্যানিমেটেড প্রোফাইল রিং • প্রোফাইল মিউজিক • স্টোরি স্পটলাইট • অগ্রাধিকার সাপোর্ট", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("শুরু ", fontSize = 13.sp)
-                Text("৳${config.premiumMonthlyPrice}", fontWeight = FontWeight.Black, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
-                Text("/মাস", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
-                Text("১৪ দিন ফ্রি ট্রায়াল", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
-            }
-            Text("bKash / Nagad / Rocket-এ ম্যানুয়াল পেমেন্ট — Admin যাচাই করে চালু করেন।", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
 /** v7.1 Phase F: the 14-day trial, stated plainly — active, used up, or automatic on signup. */
 @Composable
 private fun PremiumTrialCard(me: User?, activePremium: Boolean) {
@@ -367,7 +348,7 @@ private val PREMIUM_PERKS = listOf(
     PremiumPerk(Icons.Default.Wallpaper, "Exclusive looks", "Premium chat theme ও animated cover", Color(0xFF8E24AA)),
     PremiumPerk(Icons.Default.Bolt, "Fast lane", "Upload ও AI request-এ অগ্রাধিকার", Color(0xFFF4511E)),
     PremiumPerk(Icons.Default.Star, "Story highlights", "হাইলাইট করা স্টোরি কখনো মেয়াদোত্তীর্ণ হয় না", Color(0xFFFFB300)),
-    PremiumPerk(Icons.Default.Download, "Offline reels", "রিলস সেভ করে অফলাইনে দেখুন", Color(0xFF1E88E5))
+    PremiumPerk(Icons.Default.Download, "Offline reels", "রিলস সেভ করে অফলাইনে দেখুন", Color(0xFF1E88E5)),
     // v7.1 Phase F (§8.4): actually shipped in this phase (ring) or already gated
     // to Premium elsewhere (spotlight) — see docs/V71-PHASE-F.md for what is not
     // here yet (HD/offline reels, upload priority need the Phase C/E merges).
@@ -465,6 +446,7 @@ private fun PremiumAtAGlanceCard(config: com.ebchat.data.FlagshipConfig) {
                 "Story highlight — স্টোরি কখনো মেয়াদোত্তীর্ণ হবে না",
                 "Offline reels save — ইন্টারনেট ছাড়াই রিলস দেখুন",
                 "Animated Premium ring + Premium themes",
+                "Animated profile ring • Profile music • Story spotlight",
                 "Verified Premium badge + priority support"
             ).forEach { line ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

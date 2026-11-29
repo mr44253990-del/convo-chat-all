@@ -3767,6 +3767,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .update("highlighted", !story.highlighted)
             .addOnSuccessListener { onResult(true, if (story.highlighted) "Highlight removed" else "Story highlighted — it will not expire") }
             .addOnFailureListener { onResult(false, it.localizedMessage ?: "Highlight failed") }
+    }
+    /**
      * v7.1 Phase F — Premium profile music (§8.4): one audio-library track on the
      * owner's profile. Premium-gated here, not just in the UI. Firestore rules let
      * an owner update these three fields on their own doc (they are not in the

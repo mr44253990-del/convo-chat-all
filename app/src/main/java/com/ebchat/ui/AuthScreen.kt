@@ -246,12 +246,12 @@ fun AuthScreen(
             repeatMode = RepeatMode.Reverse
         ),
         label = "color3"
+    )
 
     // Phase F (§8.1): reduced motion — static brand colours, no drifting gradient.
     val color1 = if (reducedMotion) Color(0xFF673AB7) else animatedColor1
     val color2 = if (reducedMotion) Color(0xFF00BCD4) else animatedColor2
     val color3 = if (reducedMotion) Color(0xFF3F51B5) else animatedColor3
-    )
 
     val loginPrefs = remember { context.getSharedPreferences("convo_login", android.content.Context.MODE_PRIVATE) }
     var milkLook by remember { mutableStateOf(loginPrefs.getBoolean("milk_look", false)) }
