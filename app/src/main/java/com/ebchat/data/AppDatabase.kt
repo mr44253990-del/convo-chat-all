@@ -640,18 +640,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** True when the on-disk cache could not be opened and the in-memory fallback is in use. */
+        @Volatile var diskCacheFailed = false
+            private set
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "firechat_offline_cache_db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-                    .fallbackToDestructiveMigration()
-                    .build()
-                INSTANCE = instance
-                instance
+                INSTANCE ?: runCatching {
+                    Room.databaseBuilder(
+                        context.applicationContext,
+                        AppDatabase::class.java,
+                        "firechat_offline_cache_db"
+                    ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                        .fallbackToDestructiveMigration()
+                        .build()
+                        // Room opens lazily: force the first open here so a corrupt/unreadable
+                        // cache is caught by this try/catch instead of crashing a later caller.
+                        .also { it.openHelper.writableDatabase }
+                }.onFailure { e ->
+                    // A corrupt/unreadable cache must never crash the launch: keep the app
+                    // alive on a session-only in-memory cache and report it via the flag.
+                    android.util.Log.e("AppDatabase", "On-disk cache unavailable, using in-memory cache", e)
+                    diskCacheFailed = true
+                }.getOrElse { getInMemoryDatabase(context) }
+                    .also { INSTANCE = it }
             }
         }
+
+        /** Session-only cache: same schema, nothing persisted. Used when the disk DB fails. */
+        fun getInMemoryDatabase(context: Context): AppDatabase =
+            Room.inMemoryDatabaseBuilder(context.applicationContext, AppDatabase::class.java)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .build()
     }
 }

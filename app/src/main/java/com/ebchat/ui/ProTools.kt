@@ -301,7 +301,7 @@ object CallHistory {
     private var firstSeenAt = 0L
 
     @Synchronized fun ensureStarted(ctx: Context) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
         if (ownerUid != uid) {
             ownerUid = uid
             active = null

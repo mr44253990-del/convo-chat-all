@@ -286,7 +286,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Manual restore from the single backup file (Settings → Chat backup). */
     fun restoreTextBackupNow(onDone: (restored: Boolean, count: Int, reason: String) -> Unit) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return onDone(false, 0, "not signed in")
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+            ?: return onDone(false, 0, "not signed in")
         viewModelScope.launch(Dispatchers.IO) {
             val result = TextBackupManager.restoreLatest(getApplication(), uid)
             withContext(Dispatchers.Main) { onDone(result.restored, result.itemCount, result.reason) }
@@ -294,7 +295,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportTextBackup(onComplete: (TextBackupManager.Result) -> Unit = {}) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             // A backup folder was just connected: bring its chats back first, then back up.
             if (TextBackupManager.consumePendingRestore(getApplication())) {
@@ -305,8 +306,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Offline Cache DB & Dao
-    private val appDb = AppDatabase.getDatabase(application)
+    // Offline Cache DB & Dao — a failed first open must not crash the launch: the cache
+    // falls back to a session-only in-memory database and the state below reports it (§1.5).
+    private val _isLocalCacheAvailable = MutableStateFlow(true)
+    val isLocalCacheAvailable: StateFlow<Boolean> = _isLocalCacheAvailable.asStateFlow()
+    private val appDb = AppDatabase.getDatabase(application).also {
+        _isLocalCacheAvailable.value = !AppDatabase.diskCacheFailed
+    }
     private val cacheDao = appDb.cacheDao()
 
     // Themes
@@ -756,8 +762,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ChatPreferences.load(getApplication())
         checkFirebaseConfiguration()
-        listenFlagshipControl()
-        listenStorageRoutingConfig()
+        // Both listeners call FirebaseFirestore.getInstance() unguarded: without a Firebase
+        // config that throws and would kill the ViewModel (and the launch) — offline mode
+        // must keep running instead.
+        runCatching { listenFlagshipControl() }
+            .onFailure { Log.e("ChatViewModel", "Flagship config listener unavailable (offline mode)", it) }
+        runCatching { listenStorageRoutingConfig() }
+            .onFailure { Log.e("ChatViewModel", "Storage config listener unavailable (offline mode)", it) }
         registerNetworkCallback(application)
         // v7 wiring: once the Storage Worker URL is known, restore any
         // resumable upload that was interrupted by a process kill as PAUSED

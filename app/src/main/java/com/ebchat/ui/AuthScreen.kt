@@ -67,15 +67,20 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
+    // Google sign-in needs a real Web client ID (strings.xml ships a placeholder when
+    // google-services.json is absent). While it is a placeholder the Google buttons below
+    // stay disabled with an explanation instead of throwing at tap time (§1.5).
+    val googleClientId = remember { context.getString(R.string.google_web_client_id) }
+    val googleConfigured = googleClientId.isNotBlank() && googleClientId != "YOUR_GOOGLE_WEB_CLIENT_ID"
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     suspend fun requestGoogleCredential(preferredEmail: String? = null): Credential {
         // v7: no longer reads R.string.default_web_client_id (that resource is only
         // generated when google-services.json is present, and that file is not in git).
         // The Web client ID now lives in R.string.google_web_client_id — see strings.xml.
-        val serverClientId = context.getString(R.string.google_web_client_id)
-        require(serverClientId.isNotBlank() && serverClientId != "YOUR_GOOGLE_WEB_CLIENT_ID") {
-            "Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)"
+        val serverClientId = googleClientId
+        if (!googleConfigured) {
+            throw IllegalStateException("Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)")
         }
         if (preferredEmail.isNullOrBlank()) {
             val explicit = GetCredentialRequest.Builder()
@@ -524,10 +529,14 @@ fun AuthScreen(
                             Text("  OR  ", color = lp.textSoft, fontSize = 11.sp)
                             HorizontalDivider(Modifier.weight(1f))
                         }
-                        OutlinedButton(onClick = startGoogle, enabled = !authLoading, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
+                        OutlinedButton(onClick = startGoogle, enabled = !authLoading && googleConfigured, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
                             Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
                             Spacer(Modifier.width(12.dp))
                             Text(tr("Continue with Google"), fontWeight = FontWeight.Bold, color = lp.text)
+                        }
+                        if (!googleConfigured) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Google sign-in not configured", color = lp.textSoft, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -882,13 +891,17 @@ fun AuthScreen(
                                 }
                             }
                         },
-                        enabled = !authLoading,
+                        enabled = !authLoading && googleConfigured,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
                         shape = CircleShape
                     ) {
                         Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
                         Spacer(Modifier.width(12.dp))
                         Text(if (isLoginMode) "Continue with Google" else "Sign up with Google", fontWeight = FontWeight.Bold)
+                    }
+                    if (!googleConfigured) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Google sign-in not configured", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                     }
                 }
             }

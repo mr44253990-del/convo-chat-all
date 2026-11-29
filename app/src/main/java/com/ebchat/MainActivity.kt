@@ -191,7 +191,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun writePresence(active: Boolean, foreground: Boolean) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = currentFirebaseUser()?.uid ?: return
         val now = System.currentTimeMillis()
         FirebaseDatabase.getInstance().getReference("status").child(uid).updateChildren(
             mapOf(
@@ -308,8 +308,12 @@ class MainActivity : FragmentActivity() {
         super.onStop()
     }
 
+    /** Null-safe Firebase user lookup: FirebaseAuth.getInstance() throws when FirebaseApp was
+     * never initialised (no google-services.json) — composition must never throw (F3). */
+    private fun currentFirebaseUser() =
+        runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        com.ebchat.ui.CrashGuard.install(this)
         installSplashScreen()
         super.onCreate(savedInstanceState)
         captureNotificationTap(intent)
@@ -327,29 +331,32 @@ class MainActivity : FragmentActivity() {
         androidx.core.content.ContextCompat.registerReceiver(this, screenOffReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         enableEdgeToEdge()
 
-        // Configure standard Coil cache so images (like profile pics) are cached aggressively offline
-        val imageLoader = ImageLoader.Builder(this)
-            // v5.5: animated GIF and animated WebP play everywhere (chats, posts, stories).
-            .components {
-                if (Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
-            }
-            .memoryCache {
-                MemoryCache.Builder(this)
-                    // Avoid letting image cache consume a quarter of RAM on
-                    // entry-level devices while keeping recent avatars warm.
-                    .maxSizePercent(0.15)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(this.cacheDir.resolve("image_cache"))
-                    .maxSizePercent(0.10) // Use up to 10% of disk space for images
-                    .build()
-            }
-            .respectCacheHeaders(false) // Force caching regardless of server headers so offline mode works perfectly
-            .crossfade(true)
-            .build()
-        Coil.setImageLoader(imageLoader)
+        // Configure standard Coil cache so images (like profile pics) are cached aggressively offline.
+        // Guarded: a failed loader setup must fall back to Coil's default instead of killing launch.
+        runCatching {
+            val imageLoader = ImageLoader.Builder(this)
+                // v5.5: animated GIF and animated WebP play everywhere (chats, posts, stories).
+                .components {
+                    if (Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
+                }
+                .memoryCache {
+                    MemoryCache.Builder(this)
+                        // Avoid letting image cache consume a quarter of RAM on
+                        // entry-level devices while keeping recent avatars warm.
+                        .maxSizePercent(0.15)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(this.cacheDir.resolve("image_cache"))
+                        .maxSizePercent(0.10) // Use up to 10% of disk space for images
+                        .build()
+                }
+                .respectCacheHeaders(false) // Force caching regardless of server headers so offline mode works perfectly
+                .crossfade(true)
+                .build()
+            Coil.setImageLoader(imageLoader)
+        }.onFailure { android.util.Log.w("MainActivity", "Coil setup failed, using default loader: ${it.javaClass.simpleName}") }
 
         setContent {
             val currentTheme by viewModel.themeState.collectAsState()
@@ -427,7 +434,7 @@ class MainActivity : FragmentActivity() {
                             "language"
                         } else if (!isOnboardingCompleted(context)) {
                             "onboarding"
-                        } else if (FirebaseAuth.getInstance().currentUser != null) {
+                        } else if (currentFirebaseUser() != null) {
                             "session_gate"
                         } else {
                             "auth"
@@ -442,7 +449,7 @@ class MainActivity : FragmentActivity() {
                 // splash "popUpTo", which dropped the user on Home instead of the chat or profile.
                 val navEntryForLinks by navController.currentBackStackEntryAsState()
                 val routeForLinks = navEntryForLinks?.destination?.route
-                val appReady = splashFinished && (currentUser != null || FirebaseAuth.getInstance().currentUser != null) &&
+                val appReady = splashFinished && (currentUser != null || currentFirebaseUser() != null) &&
                     routeForLinks != null && routeForLinks !in setOf("splash", "language", "onboarding", "auth", "session_gate", "mfa", "permissions")
                 val knownGroups by viewModel.groupsState.collectAsState()
                 val pendingGroupChat by pendingGroupChatId.collectAsState()
@@ -487,7 +494,7 @@ class MainActivity : FragmentActivity() {
                     val request = pendingSwitch ?: return@LaunchedEffect
                     if (!splashFinished) return@LaunchedEffect
                     pendingSwitchAccount.value = null
-                    if (FirebaseAuth.getInstance().currentUser?.uid == request.accountUid) {
+                    if (currentFirebaseUser()?.uid == request.accountUid) {
                         request.openChatWith?.let { pendingChatSenderId.value = it }
                         return@LaunchedEffect
                     }
@@ -527,7 +534,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 LaunchedEffect(activeGroupRoomId, appReady) {
-                    if (appReady && !activeGroupRoomId.isNullOrBlank() && FirebaseAuth.getInstance().currentUser != null) {
+                    if (appReady && !activeGroupRoomId.isNullOrBlank() && currentFirebaseUser() != null) {
                         viewModel.selectGroup(com.ebchat.data.Group(
                             id = activeGroupId.orEmpty(),
                             name = activeGroupName?.ifBlank { "Convo Chat group" } ?: "Convo Chat group",
@@ -599,7 +606,7 @@ class MainActivity : FragmentActivity() {
                             com.ebchat.ui.LanguagePickerScreen(onDone = {
                                 val dest = try {
                                     if (!isOnboardingCompleted(context)) "onboarding"
-                                    else if (FirebaseAuth.getInstance().currentUser != null) "session_gate" else "auth"
+                                    else if (currentFirebaseUser() != null) "session_gate" else "auth"
                                 } catch (e: Exception) { "auth" }
                                 navController.navigate(dest) { popUpTo("language") { inclusive = true } }
                             })
@@ -609,7 +616,7 @@ class MainActivity : FragmentActivity() {
                             OnboardingScreen(
                                 onFinished = {
                                     val dest = try {
-                                        if (FirebaseAuth.getInstance().currentUser != null) "session_gate" else "auth"
+                                        if (currentFirebaseUser() != null) "session_gate" else "auth"
                                     } catch (e: Exception) {
                                         "auth"
                                     }
@@ -702,7 +709,7 @@ class MainActivity : FragmentActivity() {
 
                         composable("qr_contacts") {
                             QrContactScreen(
-                                user = knownUsers.find { it.uid == FirebaseAuth.getInstance().currentUser?.uid } ?: currentUser,
+                                user = knownUsers.find { it.uid == currentFirebaseUser()?.uid } ?: currentUser,
                                 onBack = { navController.popBackStack() },
                                 onProfileIdScanned = { uid ->
                                     val cached = knownUsers.find { it.uid == uid }
@@ -1012,14 +1019,14 @@ class MainActivity : FragmentActivity() {
                     LaunchedEffect(navRequest) {
                         val route = navRequest ?: return@LaunchedEffect
                         com.ebchat.ui.AppNav.consume()
-                        if (FirebaseAuth.getInstance().currentUser != null && route in setOf("ai_studio", "whats_new", "assistant", "smart_hub", "permissions")) {
+                        if (currentFirebaseUser() != null && route in setOf("ai_studio", "whats_new", "assistant", "smart_hub", "permissions")) {
                             navController.navigate(route) { launchSingleTop = true }
                         }
                     }
                     val pendingProRoute by com.ebchat.ui.ProTools.pendingRoute.collectAsState()
                     LaunchedEffect(pendingProRoute) {
                         if (pendingProRoute == "assistant") {
-                            if (FirebaseAuth.getInstance().currentUser != null) navController.navigate("assistant") { launchSingleTop = true }
+                            if (currentFirebaseUser() != null) navController.navigate("assistant") { launchSingleTop = true }
                             com.ebchat.ui.ProTools.consumeRoute()
                         }
                     }
@@ -1066,7 +1073,7 @@ class MainActivity : FragmentActivity() {
                     if (showCallParticipantPicker && currentRoute == "call") {
                         CallParticipantPickerDialog(
                             users = knownUsers,
-                            excludedIds = setOfNotNull(FirebaseAuth.getInstance().currentUser?.uid, activeRecipient?.uid),
+                            excludedIds = setOfNotNull(currentFirebaseUser()?.uid, activeRecipient?.uid),
                             onDismiss = { showCallParticipantPicker = false },
                             onSelect = { participant ->
                                 showCallParticipantPicker = false
@@ -1089,7 +1096,7 @@ class MainActivity : FragmentActivity() {
                             }
                         )
                     }
-                    if(FirebaseAuth.getInstance().currentUser!=null) sharedContent?.let { payload -> IncomingShareHub(payload,viewModel,onCreatePost={navController.navigate("compose_post")},onDismiss={incomingShare.value=null},onOpenChat={ person ->
+                    if(currentFirebaseUser()!=null) sharedContent?.let { payload -> IncomingShareHub(payload,viewModel,onCreatePost={navController.navigate("compose_post")},onDismiss={incomingShare.value=null},onOpenChat={ person ->
                         viewModel.selectRecipient(person)
                         if (navController.currentBackStackEntry?.destination?.route == "chat") navController.popBackStack()
                         navController.navigate("chat") { launchSingleTop = true }

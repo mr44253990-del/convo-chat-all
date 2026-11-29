@@ -14,7 +14,6 @@ jobs:
   presence-edge-function:
     name: Supabase presence Edge Function tests
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       contents: read
     steps:
@@ -76,8 +75,30 @@ jobs:
           mkdir -p app/src/main/assets/worker
           cp cloudflare-worker.js app/src/main/assets/worker/cloudflare-worker.js
 
+      - name: Restore google-services.json from secret (if set)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::notice::No GOOGLE_SERVICES_JSON secret — building without Firebase config (offline mode, F1 guard)"
+            exit 0
+          fi
+          # The secret may hold raw JSON or base64-encoded JSON; accept both, never log it.
+          if printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode 2>/dev/null | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          python3 -c 'import json; json.load(open("app/google-services.json"))'
+          echo "google-services.json restored (contents never logged)"
+
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
+
+      - name: Run release unit tests (incl. AppLaunchTest)
+        # The debug variant is disabled in app/build.gradle.kts, so there is no
+        # testDebugUnitTest task — release unit tests are the CI gate.
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest
 
   release-arm64:
     needs: validate
@@ -126,6 +147,23 @@ jobs:
             -storepass "$RELEASE_STORE_PASSWORD" \
             | grep -E "SHA1:|SHA-1:|SHA256:|SHA-256:" || echo "::notice::Keystore not ready"
 
+      - name: Restore google-services.json from secret (if set)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::notice::No GOOGLE_SERVICES_JSON secret — building without Firebase config (offline mode, F1 guard)"
+            exit 0
+          fi
+          # The secret may hold raw JSON or base64-encoded JSON; accept both, never log it.
+          if printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode 2>/dev/null | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          python3 -c 'import json; json.load(open("app/google-services.json"))'
+          echo "google-services.json restored (contents never logged)"
+
       - name: Bundle the latest Worker code into the app
         run: |
           node --check cloudflare-worker.js
@@ -163,7 +201,8 @@ jobs:
           APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$APK"
 
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$APK" || echo "::warning::APK signature check skipped (preview build)"
+          # Hard fail: a broken signature must never look green (was `|| echo warning`).
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$APK"
 
           mapfile -t ABIS < <(unzip -Z1 "$APK" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
           printf 'Packaged native ABIs: %s\n' "${ABIS[*]:-none}"
