@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ebchat.R
+import com.ebchat.data.AudioTrack
 import com.ebchat.data.User
 import java.text.SimpleDateFormat
 import java.util.*
@@ -214,6 +215,15 @@ fun UserProfileScreen(
                         }
                     }
                 }
+            }
+
+            // v7.1 Phase F (§8.4): Premium profile music — the owner's audio-library
+            // track, playable right on the profile (real track, no fake player).
+            if (liveUser.profileMusicUrl.isNotBlank()) item(key = "profile_music") {
+                val track = remember(liveUser.profileMusicUrl) {
+                    AudioTrack(title = liveUser.profileMusicTitle, artist = liveUser.profileMusicArtist, url = liveUser.profileMusicUrl)
+                }
+                PostMusicPlayer(track = track, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             }
 
             if (liveUser.publicContactEmail.isNotBlank() || liveUser.socialLinks.any { it.value.isNotBlank() }) {

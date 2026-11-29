@@ -328,8 +328,8 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         // Configure standard Coil cache so images (like profile pics) are cached aggressively offline.
-        // Phase F (§8.3 / plan §1.5): guarded — a Coil init failure must never kill launch;
-        // Coil then falls back to its default loader.
+        // v7.1 Phase F (§8.3, plan §1.5): guarded — if the custom loader ever fails
+        // to build, the app keeps the default loader instead of crashing on launch.
         runCatching {
             val imageLoader = ImageLoader.Builder(this)
                 // v5.5: animated GIF and animated WebP play everywhere (chats, posts, stories).
@@ -353,7 +353,7 @@ class MainActivity : FragmentActivity() {
                 .crossfade(true)
                 .build()
             Coil.setImageLoader(imageLoader)
-        }.onFailure { android.util.Log.w("MAIN", "Coil image loader setup failed, using default loader", it) }
+        }.onFailure { android.util.Log.w("MainActivity", "Custom Coil loader failed, using default: ${it.javaClass.simpleName}") }
 
         // Phase F (§8.3): cold-start timing is logged, never claimed.
         com.ebchat.StartupTimer.log("onCreate before setContent")

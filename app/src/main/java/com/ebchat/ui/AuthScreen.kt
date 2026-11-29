@@ -132,7 +132,9 @@ fun AuthScreen(
     val authError by viewModel.authError.collectAsState()
     val isFirebaseConfigured by viewModel.isFirebaseConfigured.collectAsState()
     val rememberedAccounts by viewModel.rememberedAccounts.collectAsState()
-
+    // v7.1 Phase F: googleConfigured / reducedMotion are decided once, up front
+    // (lines above), so the Google button can be disabled with an inline reason
+    // instead of failing inside a Toast after the tap (plan §1.5/§8.1).
     var isLoginMode by remember { mutableStateOf(true) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -220,7 +222,7 @@ fun AuthScreen(
     
     val animatedColor1 by infiniteTransition.animateColor(
         initialValue = Color(0xFF673AB7), // Deep Violet
-        targetValue = Color(0xFFE91E63),  // Warm Magenta
+        targetValue = if (reducedMotion) Color(0xFF673AB7) else Color(0xFFE91E63),  // Warm Magenta
         animationSpec = infiniteRepeatable(
             animation = tween(4500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -229,7 +231,7 @@ fun AuthScreen(
     )
     val animatedColor2 by infiniteTransition.animateColor(
         initialValue = Color(0xFF00BCD4), // Neon Teal/Cyan
-        targetValue = Color(0xFFFF9800),  // Sunset Gold/Orange
+        targetValue = if (reducedMotion) Color(0xFF00BCD4) else Color(0xFFFF9800),  // Sunset Gold/Orange
         animationSpec = infiniteRepeatable(
             animation = tween(5500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -238,7 +240,7 @@ fun AuthScreen(
     )
     val animatedColor3 by infiniteTransition.animateColor(
         initialValue = Color(0xFF3F51B5), // Indigo
-        targetValue = Color(0xFF9C27B0),  // Deep Purple
+        targetValue = if (reducedMotion) Color(0xFF3F51B5) else Color(0xFF9C27B0),  // Deep Purple
         animationSpec = infiniteRepeatable(
             animation = tween(6500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -269,25 +271,25 @@ fun AuthScreen(
     )
     // One coordinated entrance instead of elements popping in one by one: the whole form
     // fades and glides up ~460 ms after the screen appears.
+    // v7.1 Phase F: entrance stays <= 1s; with reduced motion it snaps in instantly.
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    val enterAlpha by animateFloatAsState(if (entered || reducedMotion) 1f else 0f, tween(420), label = "auth_enter")
-    val enterSlide by animateDpAsState(if (entered || reducedMotion) 0.dp else 20.dp, tween(460, easing = FastOutSlowInEasing), label = "auth_slide")
+    val enterAlpha by animateFloatAsState(if (entered) 1f else 0f, if (reducedMotion) snap() else tween(420), label = "auth_enter")
+    val enterSlide by animateDpAsState(if (entered) 0.dp else 20.dp, if (reducedMotion) snap() else tween(460, easing = FastOutSlowInEasing), label = "auth_slide")
 
     val orbTransition = rememberInfiniteTransition(label = "auth_orbs")
     val orbDrift by orbTransition.animateFloat(
-        initialValue = -18f,
-        targetValue = 18f,
+        initialValue = if (reducedMotion) 0f else -18f,
+        targetValue = if (reducedMotion) 0f else 18f,
         animationSpec = infiniteRepeatable(tween(5200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "orb_drift"
     )
-    val animatedOrbPulse by orbTransition.animateFloat(
-        initialValue = 0.62f,
+    val orbPulse by orbTransition.animateFloat(
+        initialValue = if (reducedMotion) 1f else 0.62f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "orb_pulse"
     )
-    val orbPulse = if (reducedMotion) 1f else animatedOrbPulse
 
     val startGoogle: () -> Unit = {
         scope.launch {
@@ -323,6 +325,8 @@ fun AuthScreen(
                 .widthIn(max = 560.dp)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
+                // v7.1 Phase F: the keyboard must not break the layout — the form scrolls
+                // above the IME instead of being covered by it.
                 .imePadding()
                 .padding(horizontal = 18.dp, vertical = 14.dp)
                 .alpha(enterAlpha)
@@ -442,6 +446,52 @@ fun AuthScreen(
                 }
             }
 
+            // Sign-in method switch (admin decides which methods exist).
+            val methods by AuthMethodConfig.state.collectAsState()
+            LaunchedEffect(Unit) { AuthMethodConfig.load(context); runCatching { AuthMethodConfig.refresh(context) } }
+            var preferPhone by rememberSaveable { mutableStateOf(false) }
+            val usePhone = methods.phone && (preferPhone || !methods.email)
+
+            // v7.1 Phase F (§8.1): Google first — one big button, then small
+            // "email / phone" links. When the web client ID is still the placeholder,
+            // the button is disabled and the reason is written inline (no Toast-only
+            // failure, plan §1.5).
+            Button(
+                onClick = startGoogle,
+                enabled = googleConfigured && !authLoading,
+                modifier = Modifier.fillMaxWidth().height(56.dp).testTag("google_signin_button"),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF1F1F1F),
+                    disabledContainerColor = lp.text.copy(alpha = .08f),
+                    disabledContentColor = lp.textSoft
+                )
+            ) {
+                Text("G", fontWeight = FontWeight.ExtraBold, color = if (googleConfigured) Color(0xFF4285F4) else lp.textSoft, fontSize = 19.sp)
+                Spacer(Modifier.width(12.dp))
+                Text(if (isLoginMode) tr("Continue with Google") else tr("Sign up with Google"), fontWeight = FontWeight.Bold)
+            }
+            if (!googleConfigured) {
+                Text(
+                    "Google sign-in is not set up yet — the admin needs to add the Google web client ID (see docs/SETUP-SECRETS.md). Email or phone sign-in still works.",
+                    color = lp.textSoft, fontSize = 12.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+            }
+            if (methods.phone && methods.email) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { preferPhone = false; viewModel.clearAuthError() }) {
+                        Text(tr("Email"), color = if (!usePhone) color1 else lp.textSoft, fontWeight = if (!usePhone) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
+                    }
+                    Text("•", color = lp.textSoft, fontSize = 13.sp)
+                    TextButton(onClick = { preferPhone = true; viewModel.clearAuthError() }) {
+                        Text(tr("Phone"), color = if (usePhone) color1 else lp.textSoft, fontWeight = if (usePhone) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
             // Animated glass segmented control matching the supplied neon reference.
             BoxWithConstraints(
                 modifier = Modifier
@@ -455,7 +505,7 @@ fun AuthScreen(
                 val tabWidth = maxWidth / 2
                 val pillOffset by animateDpAsState(
                     targetValue = if (isLoginMode) 0.dp else tabWidth,
-                    animationSpec = tween(360, easing = FastOutSlowInEasing),
+                    animationSpec = if (reducedMotion) snap() else tween(360, easing = FastOutSlowInEasing),
                     label = "auth_tab_pill"
                 )
                 Box(
@@ -491,34 +541,6 @@ fun AuthScreen(
             }
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Sign-in method switch (admin decides which methods exist).
-            val methods by AuthMethodConfig.state.collectAsState()
-            LaunchedEffect(Unit) { AuthMethodConfig.load(context); runCatching { AuthMethodConfig.refresh(context) } }
-            var preferPhone by rememberSaveable { mutableStateOf(false) }
-            val usePhone = methods.phone && (preferPhone || !methods.email)
-            if (methods.phone && methods.email) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(lp.text.copy(alpha = .05f))
-                        .border(1.dp, lp.text.copy(alpha = .10f), RoundedCornerShape(16.dp)).padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(false to tr("E-mail"), true to tr("Phone number")).forEach { (phone, label) ->
-                        val selected = usePhone == phone
-                        Row(
-                            Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) Brush.horizontalGradient(listOf(ConvoBrand.Cyan.copy(alpha = .30f), ConvoBrand.Pink.copy(alpha = .26f))) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
-                                .border(1.dp, if (selected) lp.text.copy(alpha = .22f) else Color.Transparent, RoundedCornerShape(12.dp))
-                                .clickable { preferPhone = phone; viewModel.clearAuthError() },
-                            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(if (phone) Icons.Default.PhoneAndroid else Icons.Default.Email, null, tint = if (selected) lp.text else lp.textSoft, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(label, color = if (selected) lp.text else lp.textSoft, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-            }
             if (usePhone) {
                 ElevatedCard(
                     modifier = Modifier.fillMaxWidth().border(
@@ -545,24 +567,7 @@ fun AuthScreen(
                         ) { credential, e164, enteredName ->
                             viewModel.signInWithPhoneCredential(credential, enteredName, e164, onAuthSuccess)
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            HorizontalDivider(Modifier.weight(1f))
-                            Text("  OR  ", color = lp.textSoft, fontSize = 11.sp)
-                            HorizontalDivider(Modifier.weight(1f))
-                        }
-                        OutlinedButton(onClick = startGoogle, enabled = !authLoading && googleConfigured, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
-                            Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
-                            Spacer(Modifier.width(12.dp))
-                            Text(tr("Continue with Google"), fontWeight = FontWeight.Bold, color = lp.text)
-                        }
-                        // Phase F (§8.1): inline reason, not a Toast, when Google is unconfigured.
-                        if (!googleConfigured) {
-                            Text(
-                                "Google sign-in isn't set up for this build yet — use email or phone instead.",
-                                color = lp.textSoft, fontSize = 12.sp, textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                            )
-                        }
+                        // v7.1 Phase F: Google lives at the top of the screen now (one big button).
                     }
                 }
             } else {
@@ -837,14 +842,13 @@ fun AuthScreen(
                         }
                     }
 
-                    // Gradient CTA with a soft animated neon edge.
-                    val animatedCtaGlow by infiniteTransition.animateFloat(
-                        initialValue = .28f,
-                        targetValue = .62f,
+                    // v7.1 Phase F: static glow with reduced motion.
+                    val ctaGlow by infiniteTransition.animateFloat(
+                        initialValue = if (reducedMotion) .45f else .28f,
+                        targetValue = if (reducedMotion) .45f else .62f,
                         animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
                         label = "auth_cta_glow"
                     )
-                    val ctaGlow = if (reducedMotion) .45f else animatedCtaGlow
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -885,54 +889,7 @@ fun AuthScreen(
                         }
                     }
 
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        HorizontalDivider(Modifier.weight(1f))
-                        Text("  OR  ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                        HorizontalDivider(Modifier.weight(1f))
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    val credential = requestGoogleCredential()
-                                    if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                                        val googleToken = GoogleIdTokenCredential.createFrom(credential.data)
-                                        viewModel.signInWithGoogleCredential(
-                                            GoogleAuthProvider.getCredential(googleToken.idToken, null),
-                                            onAuthSuccess
-                                        )
-                                    } else {
-                                        Toast.makeText(context, "Unsupported Google credential", Toast.LENGTH_SHORT).show()
-                                    }
-                                } catch (e: Exception) {
-                                    val detail = e.localizedMessage.orEmpty()
-                                    val message = when {
-                                        detail.contains("10") || detail.contains("developer", true) -> "Google OAuth SHA/package configuration is missing"
-                                        detail.contains("credential", true) -> "No Google account credential is available on this device"
-                                        detail.isNotBlank() -> detail
-                                        else -> "Google sign-in was cancelled"
-                                    }
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        },
-                        enabled = !authLoading && googleConfigured,
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = CircleShape
-                    ) {
-                        Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(if (isLoginMode) "Continue with Google" else "Sign up with Google", fontWeight = FontWeight.Bold)
-                    }
-                    // Phase F (§8.1): inline reason, not a Toast, when Google is unconfigured.
-                    if (!googleConfigured) {
-                        Text(
-                            "Google sign-in isn't set up for this build yet — use email or phone instead.",
-                            color = lp.textSoft, fontSize = 12.sp, textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                        )
-                    }
+                    // v7.1 Phase F: Google lives at the top of the screen now (one big button).
                 }
             }
             }

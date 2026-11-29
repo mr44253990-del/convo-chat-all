@@ -3767,6 +3767,44 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .update("highlighted", !story.highlighted)
             .addOnSuccessListener { onResult(true, if (story.highlighted) "Highlight removed" else "Story highlighted — it will not expire") }
             .addOnFailureListener { onResult(false, it.localizedMessage ?: "Highlight failed") }
+     * v7.1 Phase F — Premium profile music (§8.4): one audio-library track on the
+     * owner's profile. Premium-gated here, not just in the UI. Firestore rules let
+     * an owner update these three fields on their own doc (they are not in the
+     * blocked list in firestore.rules), so no rules change is needed.
+     */
+    fun setProfileMusic(track: AudioTrack, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        val me = getCurrentUserOrFallback() ?: return onDone(false, "Sign in again")
+        if (!me.isPremiumActive()) return onDone(false, "Premium is required for profile music")
+        val uid = me.uid
+        FirebaseFirestore.getInstance().collection("users").document(uid)
+            .update(
+                mapOf(
+                    "profileMusicUrl" to track.url.take(500),
+                    "profileMusicTitle" to track.title.take(120),
+                    "profileMusicArtist" to track.artist.take(120)
+                )
+            )
+            .addOnSuccessListener {
+                _currentUserState.value = me.copy(
+                    profileMusicUrl = track.url,
+                    profileMusicTitle = track.title,
+                    profileMusicArtist = track.artist
+                )
+                onDone(true, "Profile music saved")
+            }
+            .addOnFailureListener { onDone(false, it.localizedMessage ?: "Could not save profile music") }
+    }
+
+    fun clearProfileMusic(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        val me = getCurrentUserOrFallback() ?: return onDone(false, "Sign in again")
+        val uid = me.uid
+        FirebaseFirestore.getInstance().collection("users").document(uid)
+            .update(mapOf("profileMusicUrl" to "", "profileMusicTitle" to "", "profileMusicArtist" to ""))
+            .addOnSuccessListener {
+                _currentUserState.value = me.copy(profileMusicUrl = "", profileMusicTitle = "", profileMusicArtist = "")
+                onDone(true, "Profile music removed")
+            }
+            .addOnFailureListener { onDone(false, it.localizedMessage ?: "Could not remove profile music") }
     }
 
     fun recordStoryView(story: Story) {
