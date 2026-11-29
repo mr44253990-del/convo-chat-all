@@ -1561,8 +1561,8 @@ fun HomeScreen(
                         // MyApplicationTheme scheme. Legacy themes keep working for
                         // users who already selected one, but are hidden here.
                         val themeGroups = listOf(
-                            Triple("Convo Glass", "Six hand-tuned themes — pick one, the whole app follows", CURATED_THEMES.map { curated ->
-                                val preview = themePreview(curated.key)
+                            Triple("Convo Glass", "Six hand-tuned themes — pick one, the whole app follows", com.ebchat.ui.theme.CURATED_THEMES.map { curated ->
+                                val preview = com.ebchat.ui.theme.themePreview(curated.key)
                                 AppThemePreview(
                                     preview.displayName,
                                     background = when (curated.key) {
