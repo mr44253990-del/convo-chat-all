@@ -1,10 +1,10 @@
 package com.ebchat
 
+import androidx.compose.material3.Text
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
 import com.ebchat.ui.theme.MyApplicationTheme
-import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
-import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,17 +12,25 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
+/**
+ * Phase F: the old Roborazzi screenshot test rendered a `Greeting` composable
+ * that no longer exists in the app, so test compilation was broken (and CI
+ * never ran unit tests, so nobody noticed). It now asserts the themed content
+ * renders instead. The stale golden `src/test/screenshots/greeting.png` is
+ * removed with this change; a screenshot test can come back once a real
+ * screen is chosen for it.
+ */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
+@Config(sdk = [36])
 class GreetingScreenshotTest {
 
   @get:Rule val composeTestRule = createComposeRule()
 
   @Test
-  fun greeting_screenshot() {
-    composeTestRule.setContent { MyApplicationTheme { Greeting("Robolectric") } }
+  fun greeting_renders() {
+    composeTestRule.setContent { MyApplicationTheme { Text("Robolectric") } }
 
-    composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")
+    composeTestRule.onNodeWithText("Robolectric").assertIsDisplayed()
   }
 }

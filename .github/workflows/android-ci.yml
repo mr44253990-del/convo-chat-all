@@ -79,6 +79,9 @@ jobs:
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
 
+      - name: Run unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
   release-arm64:
     needs: validate
     runs-on: ubuntu-latest
