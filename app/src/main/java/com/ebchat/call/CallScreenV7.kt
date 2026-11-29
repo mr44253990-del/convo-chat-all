@@ -154,7 +154,7 @@ fun CallScreenV7(
                 CallAvatarV7(
                     name = state.callerName,
                     image = state.callerImage,
-                    size = 168.dp,
+                    size = 168,
                     initialsSize = 60.sp
                 )
                 Spacer(Modifier.height(20.dp))
@@ -228,7 +228,7 @@ fun GroupCallScreenV7(
                     if (!active.videoOn) {
                         CallAvatarV7(
                             name = active.name, image = active.image,
-                            size = 120.dp, initialsSize = 44.sp,
+                            size = 120, initialsSize = 44.sp,
                             modifier = Modifier.align(Alignment.Center)
                         )
                     }
@@ -259,7 +259,7 @@ fun GroupCallScreenV7(
                             if (!participant.videoOn) {
                                 CallAvatarV7(
                                     name = participant.name, image = participant.image,
-                                    size = 56.dp, initialsSize = 20.sp,
+                                    size = 56, initialsSize = 20.sp,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
                             }
@@ -308,7 +308,7 @@ fun CallScreenV7Incoming(
             Spacer(Modifier.weight(0.18f))
             CallAvatarV7(
                 name = state.callerName, image = state.callerImage,
-                size = 148.dp, initialsSize = 54.sp
+                size = 148, initialsSize = 54.sp
             )
             Spacer(Modifier.height(18.dp))
             CallNameV7(name = state.callerName)
@@ -325,15 +325,15 @@ fun CallScreenV7Incoming(
             ) {
                 CallActionButtonV7(
                     icon = Icons.Default.CallEnd, label = "Decline",
-                    background = EndRed, size = 68.dp, onClick = callbacks.onDecline
+                    background = EndRed, size = 68, onClick = callbacks.onDecline
                 )
                 CallActionButtonV7(
                     icon = Icons.Default.Message, label = "Message",
-                    background = Color(0xFF2A3745), size = 56.dp, onClick = callbacks.onMessage
+                    background = Color(0xFF2A3745), size = 56, onClick = callbacks.onMessage
                 )
                 CallActionButtonV7(
                     icon = Icons.Default.Call, label = "Answer",
-                    background = AnswerGreen, size = 68.dp, onClick = callbacks.onAnswer
+                    background = AnswerGreen, size = 68, onClick = callbacks.onAnswer
                 )
             }
         }
@@ -381,7 +381,7 @@ private fun CallControlRowV7(
         // End: red and larger than the other five.
         CallControlButtonV7(
             icon = Icons.Default.CallEnd, label = "End",
-            background = EndRed, size = 72.dp, onClick = callbacks.onEnd
+            background = EndRed, size = 72, onClick = callbacks.onEnd
         )
     }
 }

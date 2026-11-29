@@ -225,7 +225,8 @@ class ResumableUploadManager(
      * resume them — nothing auto-restarts without the user.
      */
     suspend fun restoreInterruptedUploads() {
-        for (job in dao.getAll()) {
+        for (entity in dao.getAll()) {
+            val job = entity.toJob()
             emit(progressOf(job, UploadState.PAUSED, bytesSent = job.bytesConfirmed))
         }
     }

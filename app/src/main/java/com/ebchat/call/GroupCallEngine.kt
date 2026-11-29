@@ -322,17 +322,22 @@ object GroupCallEngine {
                 "expiresAt" to System.currentTimeMillis() + 60 * 60 * 1000L
             )
             openRoomWithRetry(ref, roomData, createRoom, onOpened = { result ->
+                // Early exits (ended room / full room) set `proceed = false` so the
+                // join step below is skipped.
+                var proceed = true
                 if (!createRoom) {
                     val room = result as? DataSnapshot
                     hostId = room?.child("hostId")?.getValue(String::class.java).orEmpty()
                     _state.value = _state.value.copy(hostId = hostId)
                     if (room?.child("status")?.getValue(String::class.java) == "ended") {
                         clearGroupPointer(groupId, roomId)
-                        fail("This call has already ended"); onReady(false); return@onOpened
+                        fail("This call has already ended"); onReady(false); proceed = false
+                    } else {
+                        val live = room?.child("participants")?.children?.count { it.child("removed").getValue(Boolean::class.java) != true && it.key != myUid } ?: 0
+                        if (live >= MAX_GROUP_CALL_PARTICIPANTS) { fail(GROUP_CALL_FULL_MESSAGE); onReady(false); proceed = false }
                     }
-                    val live = room?.child("participants")?.children?.count { it.child("removed").getValue(Boolean::class.java) != true && it.key != myUid } ?: 0
-                    if (live >= MAX_GROUP_CALL_PARTICIPANTS) { fail(GROUP_CALL_FULL_MESSAGE); onReady(false); return@onOpened }
                 } else publishGroupPointer(groupId, roomId, displayName, video)
+                if (proceed) {
                 ref.child("participants").child(myUid).setValue(me).addOnSuccessListener {
                     if (!createRoom && memberIds.isNotEmpty()) {
                         ref.child("participants").get().addOnSuccessListener { snapshot ->
@@ -349,6 +354,7 @@ object GroupCallEngine {
                     ref.child("participants").child(myUid).onDisconnect().removeValue()
                     ref.child("lastActiveAt").setValue(ServerValue.TIMESTAMP)
                 }.addOnFailureListener { fail(it.localizedMessage ?: "Could not join group call"); onReady(false) }
+                }
             }, onFailed = { fail(it); onReady(false) })
         }
     }
