@@ -96,6 +96,7 @@ import android.webkit.WebViewClient
 import com.ebchat.R
 import androidx.compose.ui.graphics.lerp
 import com.ebchat.data.ActivityNotification
+import com.ebchat.data.ChatFolder
 import com.ebchat.ui.SmartMutedChatMenu
 import com.ebchat.ui.AccountSwitchBanner
 import com.ebchat.security.AppLockManager
@@ -271,6 +272,9 @@ fun HomeScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var chatFilter by rememberSaveable { mutableStateOf("all") }
+    // v7 chat folders (docs/SMART-FEATURES-V7.md): the visible tabs above the
+    // list; they drive the existing chatFilter, and GROUPS jumps to tab 2.
+    var chatFolder by rememberSaveable { mutableStateOf(ChatFolder.ALL) }
     var showChatTools by rememberSaveable { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var feedFilter by rememberSaveable { mutableStateOf("All Posts") }
@@ -430,7 +434,14 @@ fun HomeScreen(
                                 modifier = Modifier.shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface)
                             ) {
                                 ChatFilterMenu(
-                                    filter = chatFilter, onFilter = { chatFilter = it },
+                                    filter = chatFilter, onFilter = {
+                                        chatFilter = it
+                                        chatFolder = when (it) {
+                                            "unread" -> ChatFolder.UNREAD
+                                            "archived" -> ChatFolder.ARCHIVED
+                                            else -> ChatFolder.ALL
+                                        }
+                                    },
                                     discoveryOpen = showChatTools, onToggleDiscovery = { showChatTools = !showChatTools },
                                     onSaved = { ProTools.open("saved") }, onCalls = { ProTools.open("calls") }, onSearchChats = { ProTools.open("search") },
                                     onDone = { showFilterMenu = false }
@@ -952,6 +963,21 @@ fun HomeScreen(
                                 .thenBy { it.name.lowercase() }
                         )
                     }
+                    // v7: folder items for ChatFolderTabs — 1:1 chats plus
+                    // groups, so the tab badges count both (docs/SMART-FEATURES-V7.md).
+                    val folderItems = remember(chatUsers, groups, unreadCounts, conversationPrefsVersion) {
+                        val userItems = chatUsers.map {
+                            ChatListItem(
+                                id = it.uid, title = it.name, isGroup = false,
+                                unreadCount = unreadCounts[it.uid] ?: 0,
+                                isArchived = ConversationPrefs.isArchived(context, it.uid)
+                            )
+                        }
+                        val groupItems = groups.map {
+                            ChatListItem(id = it.id, title = it.name, isGroup = true)
+                        }
+                        userItems + groupItems
+                    }
                     val displayedChatUsers = remember(chatUsers, chatFilter, unreadCounts, conversationPrefsVersion) {
                         when (chatFilter) {
                             "unread" -> chatUsers.filter { (unreadCounts[it.uid] ?: 0) > 0 && !ConversationPrefs.isArchived(context, it.uid) }
@@ -979,6 +1005,23 @@ fun HomeScreen(
                             .padding(horizontal = 16.dp)
                     ) {
                         Spacer(modifier = Modifier.height(4.dp))
+                        // v7 chat folders (docs/SMART-FEATURES-V7.md). PERSONAL
+                        // and ALL show the same 1:1 list here — groups live in
+                        // tab 2, which the GROUPS tab opens.
+                        ChatFolderTabs(
+                            chats = folderItems,
+                            selected = chatFolder,
+                            onSelect = { folder ->
+                                when (folder) {
+                                    ChatFolder.GROUPS -> viewModel.setCurrentTab(2)
+                                    ChatFolder.ALL -> { chatFolder = ChatFolder.ALL; chatFilter = "all" }
+                                    ChatFolder.UNREAD -> { chatFolder = ChatFolder.UNREAD; chatFilter = "unread" }
+                                    ChatFolder.PERSONAL -> { chatFolder = ChatFolder.PERSONAL; chatFilter = "all" }
+                                    ChatFolder.ARCHIVED -> { chatFolder = ChatFolder.ARCHIVED; chatFilter = "archived" }
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
                         // v5.7 layout: search lives in the top bar. Here: one slim row of filters and
                         // tools, then a single strip with your note, friends' notes and who is online.
                         if (searchQuery.isBlank()) {
@@ -1033,6 +1076,12 @@ fun HomeScreen(
                                                     val order = listOf("all", "unread", "archived", "locked")
                                                     val i = order.indexOf(chatFilter).coerceAtLeast(0)
                                                     chatFilter = order[(i + if (acc < 0f) 1 else order.size - 1) % order.size]
+                                                    // Keep the folder tabs in sync with the swipe filter.
+                                                    chatFolder = when (chatFilter) {
+                                                        "unread" -> ChatFolder.UNREAD
+                                                        "archived" -> ChatFolder.ARCHIVED
+                                                        else -> ChatFolder.ALL
+                                                    }
                                                     Toast.makeText(context, "Filter: " + chatFilter.replaceFirstChar { it.uppercase() }, Toast.LENGTH_SHORT).show()
                                                 }
                                             }
@@ -1507,86 +1556,41 @@ fun HomeScreen(
 
                         if (settingsPage == "theme") {
                         val themeUnlocked = flagshipConfig.advancedThemesEnabled && viewModel.hasActivePremiumEntitlement()
+                        // v7 curated themes only (docs/DESIGN-V7.md): exactly the 6
+                        // CURATED_THEMES, with tile colours taken from the matching
+                        // MyApplicationTheme scheme. Legacy themes keep working for
+                        // users who already selected one, but are hidden here.
                         val themeGroups = listOf(
-                            Triple("Liquid glass", "Milky glass, neon and scene-matched looks (pair them with the Scenes chat themes)", listOf(
-                                AppThemePreview("Milk Liquid Glass", Color(0xFFFBF8F3), Color.White, Color(0xFF6F78F0)),
-                                AppThemePreview("Neon Glass", Color(0xFF0A0718), Color(0xFF181332), Color(0xFFB794FF)),
-                                AppThemePreview("Matrix", Color(0xFF000502), Color(0xFF07140C), Color(0xFF39FF88)),
-                                AppThemePreview("Dream Pink", Color(0xFFFFF4F9), Color.White, Color(0xFFE94B9A)),
-                                AppThemePreview("Ocean Glass", Color(0xFF031523), Color(0xFF0A2840), Color(0xFF66C2FF))
-                            )),
-                            Triple("New 2050", "Fresh neon and stone looks for the new design", listOf(
-                                AppThemePreview("Aurora Prism", Color(0xFF050B18), Color(0xFF0D1630), Color(0xFF6EE7FF)),
-                                AppThemePreview("Black Opal", Color(0xFF020505), Color(0xFF08130F), Color(0xFF53E6B8)),
-                                AppThemePreview("Cherry Cola", Color(0xFF120308), Color(0xFF260814), Color(0xFFFF7A9C)),
-                                AppThemePreview("Ice Glacier", Color(0xFF020B15), Color(0xFF081B30), Color(0xFF9BE7FF)),
-                                AppThemePreview("Ember Glow", Color(0xFF140402), Color(0xFF2B0E06), Color(0xFFFFA25C)),
-                                AppThemePreview("Orchid Noir", Color(0xFF0A0514), Color(0xFF1C0F2C), Color(0xFFE2A9FF))
-                            )),
-                            Triple("Light", "Bright, clean and easy on the eyes in daylight", listOf(
-                                AppThemePreview("Aurora Light", Color(0xFFF7F5FF), Color.White, Color(0xFF765BFF)),
-                                AppThemePreview("Light", Color(0xFFF0F2FA), Color.White, Color(0xFF5B6FE8)),
-                                AppThemePreview("Frosted Light", Color(0xFFF5F5FF), Color(0xFFFCFAFF), Color(0xFF6554D9)),
-                                AppThemePreview("Sky Light", Color(0xFFF3F9FF), Color.White, Color(0xFF1E88E5)),
-                                AppThemePreview("Mint Light", Color(0xFFF2FCF8), Color.White, Color(0xFF0E9F75)),
-                                AppThemePreview("Peach Light", Color(0xFFFFF6F2), Color.White, Color(0xFFE5674B)),
-                                AppThemePreview("Lavender Light", Color(0xFFFAF6FF), Color.White, Color(0xFF8E5CF7)),
-                                AppThemePreview("Sand Light", Color(0xFFFBF7F0), Color(0xFFFFFDF9), Color(0xFFA0672C))
-                            )),
-                            Triple("Dark & smart", "Smart follows system light/dark and uses your Android wallpaper palette when supported", listOf(
-                                AppThemePreview("Smart", Color(0xFF191622), Color(0xFF282536), Color(0xFF8B7CFF)),
-                                AppThemePreview("Dynamic", Color(0xFF1B1530), Color(0xFF2A2245), Color(0xFF7C5CFC)),
-                                AppThemePreview("Dark", Color(0xFF171A24), Color(0xFF222634), Color(0xFF8C9EFF)),
-                                AppThemePreview("AMOLED", Color.Black, Color(0xFF121212), Color(0xFF9E8BFF)),
-                                AppThemePreview("Midnight", Color(0xFF07030D), Color(0xFF190D28), Color(0xFFE3B9FF)),
-                                AppThemePreview("Ocean", Color(0xFF001017), Color(0xFF062532), Color(0xFF83E6F2)),
-                                AppThemePreview("Ocean Calm", Color(0xFF00151E), Color(0xFF07313D), Color(0xFF8CEBFF)),
-                                AppThemePreview("Forest", Color(0xFF050D08), Color(0xFF102319), Color(0xFFA7E3AE)),
-                                AppThemePreview("Chocolate", Color(0xFF100805), Color(0xFF21120D), Color(0xFFE8C7B5)),
-                                AppThemePreview("Coffee", Color(0xFF110B07), Color(0xFF23170F), Color(0xFFE2B98E)),
-                                AppThemePreview("Berry Night", Color(0xFF14060E), Color(0xFF2A0F20), Color(0xFFFF7AA8)),
-                                AppThemePreview("Lo-fi", Color(0xFF110A1C), Color(0xFF221634), Color(0xFFFFB38A)),
-                                AppThemePreview("Slate", Color(0xFF0D1117), Color(0xFF161B22), Color(0xFF9EC1FF)),
-                                AppThemePreview("Crimson", Color(0xFF120506), Color(0xFF250C0E), Color(0xFFFF6B6B)),
-                                AppThemePreview("Emerald", Color(0xFF02100A), Color(0xFF0A2218), Color(0xFF4EE3A2))
-                            )),
-                            Triple("Anime & vivid", "Inspired by anime skies, neon cities and cozy evenings", listOf(
-                                AppThemePreview("Anime Sky", Color(0xFFF1F8FF), Color.White, Color(0xFF2F80ED)),
-                                AppThemePreview("Sakura Night", Color(0xFF120A16), Color(0xFF261729), Color(0xFFFF9EC4)),
-                                AppThemePreview("Neo Tokyo", Color(0xFF05010F), Color(0xFF160B2C), Color(0xFFFF4FD8)),
-                                AppThemePreview("Sunset Rooftop", Color(0xFF130C1F), Color(0xFF261A36), Color(0xFFFFB067)),
-                                AppThemePreview("Nordic", Color(0xFF242933), Color(0xFF2E3440), Color(0xFF88C0D0)),
-                                AppThemePreview("Terminal", Color(0xFF020402), Color(0xFF0C120C), Color(0xFF7CFC00)),
-                                AppThemePreview("Ruby", Color(0xFF110307), Color(0xFF240A12), Color(0xFFFF5C7A)),
-                                AppThemePreview("Rose Light", Color(0xFFFFF5F8), Color.White, Color(0xFFD6336C)),
-                                AppThemePreview("Teal Light", Color(0xFFF1FBFA), Color.White, Color(0xFF00897B)),
-                                AppThemePreview("Mono Light", Color(0xFFF8F9FA), Color.White, Color(0xFF212529))
-                            )),
-                            Triple("Fresh picks", "New hand-tuned themes: aurora, volcano, cyberpunk, paper and more", listOf(
-                                AppThemePreview("Aurora Borealis", Color(0xFF02101A), Color(0xFF0A2230), Color(0xFF5CFFC8)),
-                                AppThemePreview("Midnight Ocean", Color(0xFF020814), Color(0xFF0A1730), Color(0xFF4FC3F7)),
-                                AppThemePreview("Volcano", Color(0xFF120402), Color(0xFF2A0D06), Color(0xFFFF7043)),
-                                AppThemePreview("Lavender Dusk", Color(0xFF110B1E), Color(0xFF221839), Color(0xFFC6A8FF)),
-                                AppThemePreview("Cyberpunk", Color(0xFF07010D), Color(0xFF1A0626), Color(0xFFFFE600)),
-                                AppThemePreview("Deep Forest", Color(0xFF030B06), Color(0xFF0D1F14), Color(0xFF8BD17C)),
-                                AppThemePreview("Graphite", Color(0xFF0E0F11), Color(0xFF1B1D21), Color(0xFFE0E3E8)),
-                                AppThemePreview("Arctic Light", Color(0xFFF2F8FC), Color(0xFFFFFFFF), Color(0xFF0277BD)),
-                                AppThemePreview("Lemonade Light", Color(0xFFFFFCEE), Color(0xFFFFFFFF), Color(0xFFC28A00)),
-                                AppThemePreview("Paper Light", Color(0xFFFAF8F3), Color(0xFFFFFFFF), Color(0xFF3E4A59))
-                            )),
-                            Triple("Premium", if (themeUnlocked) "Unlocked with Convo Premium" else "Unlock with Convo Premium", listOf(
-                                AppThemePreview("Royal Gold", Color(0xFF120C02), Color(0xFF241806), Color(0xFFFFD166)),
-                                AppThemePreview("Galaxy", Color(0xFF05030F), Color(0xFF140C2A), Color(0xFFB69CFF)),
-                                AppThemePreview("Diamond", Color(0xFF070A1C), Color(0xFF131A3A), Color(0xFFE0E7FF)),
-                                AppThemePreview("Sapphire", Color(0xFF040A1C), Color(0xFF0D1836), Color(0xFF7FA8FF)),
-                                AppThemePreview("Liquid Aurora", Color(0xFF070817), Color(0xFF17152E), Color(0xFFC5B4FF)),
-                                AppThemePreview("Glass Ocean", Color(0xFF001018), Color(0xFF062A38), Color(0xFF79ECFF)),
-                                AppThemePreview("Glass Rose", Color(0xFF160711), Color(0xFF301327), Color(0xFFFFA9D6)),
-                                AppThemePreview("Obsidian Neon", Color.Black, Color(0xFF0A0B12), Color(0xFF00F0D0)),
-                                AppThemePreview("Neon Pulse", Color(0xFF0B0612), Color(0xFF1A0C27), Color(0xFFFF4DA6)),
-                                AppThemePreview("Cyber Lime", Color(0xFF071006), Color(0xFF102014), Color(0xFFC8FF4D)),
-                                AppThemePreview("Rose Quartz", Color(0xFF140810), Color(0xFF2A1423), Color(0xFFFFB3CF))
-                            ))
+                            Triple("Convo Glass", "Six hand-tuned themes — pick one, the whole app follows", CURATED_THEMES.map { curated ->
+                                val preview = themePreview(curated.key)
+                                AppThemePreview(
+                                    preview.displayName,
+                                    background = when (curated.key) {
+                                        "aurora" -> Color(0xFFF7F5FF)
+                                        "midnight" -> Color(0xFF07030D)
+                                        "amoled black" -> Color.Black
+                                        "sakura" -> Color(0xFF120A16)
+                                        "ocean" -> Color(0xFF001017)
+                                        else -> Color(0xFF050D08)
+                                    },
+                                    surface = when (curated.key) {
+                                        "aurora" -> Color.White
+                                        "midnight" -> Color(0xFF190D28)
+                                        "amoled black" -> Color(0xFF090A0F)
+                                        "sakura" -> Color(0xFF261729)
+                                        "ocean" -> Color(0xFF062532)
+                                        else -> Color(0xFF102319)
+                                    },
+                                    accent = when (curated.key) {
+                                        "aurora" -> Color(0xFF6A45F5)
+                                        "midnight" -> Color(0xFFE3B9FF)
+                                        "amoled black" -> Color(0xFFBEADFF)
+                                        "sakura" -> Color(0xFFFF9EC4)
+                                        "ocean" -> Color(0xFF83E6F2)
+                                        else -> Color(0xFFA7E3AE)
+                                    }
+                                )
+                            })
                         )
                         themeGroups.forEach { (groupTitle, groupSubtitle, groupThemes) ->
                             SettingsHubGroup(groupTitle) {
