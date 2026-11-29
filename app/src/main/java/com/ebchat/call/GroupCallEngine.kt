@@ -23,6 +23,7 @@ import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Small-group WebRTC mesh engine. It deliberately uses the existing RTDB and TURN
@@ -61,7 +62,11 @@ data class GroupCallState(
     val error: String? = null,
     /** True when the room was closed by its host (everyone is disconnected together). */
     val endedByHost: Boolean = false,
-    val handRaised: Boolean = false
+    val handRaised: Boolean = false,
+    /** Phase F (§9): uid of the loudest remote speaker right now (null when nobody speaks). */
+    val activeSpeakerUid: String? = null,
+    /** Phase F (§9): local video was switched off automatically by poor connection. */
+    val autoDowngradedToAudio: Boolean = false
 )
 
 object GroupCallEngine {
@@ -79,6 +84,22 @@ object GroupCallEngine {
     private val _state = MutableStateFlow(GroupCallState())
     val state: StateFlow<GroupCallState> = _state
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // ---- Phase F (§9): call health, active speaker, auto-downgrade ----
+    /** Live health from WebRTC stats (RTT/jitter/loss); null fields until the first sample. */
+    private val healthMonitor = CallHealthMonitor()
+    val health: StateFlow<CallHealth> = healthMonitor.health
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private var statsSampling = false
+    /** Consecutive POOR samples; 3 in a row (about 6 s) triggers auto-downgrade. */
+    private var poorSamples = 0
+    private val statsSampler = object : Runnable {
+        override fun run() {
+            if (!statsSampling) return
+            sampleGroupStats()
+            statsHandler.postDelayed(this, CallHealthMonitor.SAMPLE_INTERVAL_MS)
+        }
+    }
 
     // ---- v7 fast-connect: TURN pre-fetch, ICE pre-gather, signalling retry ----
     /** TURN credentials are cached for 1 h and refreshed once they are 45 min old. */
@@ -305,6 +326,7 @@ object GroupCallEngine {
         roomRef = ref
         hostId = if (createRoom) myUid else ""
         _state.value = GroupCallState(roomId, groupId, groupName, "connecting", video = video, hostId = hostId)
+        startStatsSampling()
         fetchIceServers { servers, error ->
             if (error != null) { fail(error); onReady(false); return@fetchIceServers }
             if (!createLocalMedia(video)) { fail("Could not start microphone/camera"); onReady(false); return@fetchIceServers }
@@ -710,7 +732,84 @@ object GroupCallEngine {
         val off = !_state.value.cameraOff
         localVideo?.setEnabled(!off)
         roomRef?.child("participants")?.child(myUid)?.child("video")?.setValue(!off)
-        _state.value = _state.value.copy(cameraOff = off)
+        // Phase F (§9): turning the camera back on clears an auto-downgrade.
+        _state.value = _state.value.copy(cameraOff = off, autoDowngradedToAudio = if (off) _state.value.autoDowngradedToAudio else false)
+    }
+
+    // ---- Phase F (§9): health / active speaker / downgrade ----
+    private fun firstConnectedPeer(): PeerConnection? =
+        peers.values.firstOrNull { it.connected }?.peer ?: peers.values.firstOrNull()?.peer
+
+    /** Starts the 2 s stats loop (health + active speaker). No-op when already running. */
+    fun startStatsSampling() {
+        if (statsSampling) return
+        statsSampling = true
+        poorSamples = 0
+        healthMonitor.start { firstConnectedPeer() }
+        statsHandler.post(statsSampler)
+    }
+
+    fun stopStatsSampling() {
+        statsSampling = false
+        statsHandler.removeCallbacks(statsSampler)
+        healthMonitor.stop()
+        poorSamples = 0
+    }
+
+    /**
+     * One stats pass: health comes from [CallHealthMonitor]; the active speaker
+     * is the remote peer with the loudest inbound-rtp `audioLevel` (WebRTC
+     * reports 0.0–1.0 per audio track). Nothing is shown when no peer is
+     * loud enough — silence is silence, not a guessed speaker.
+     */
+    private fun sampleGroupStats() {
+        healthMonitor.sampleNow()
+        val slots = peers.values.toList()
+        if (slots.isEmpty()) { publishActiveSpeaker(emptyMap()); return }
+        val levels = ConcurrentHashMap<String, Double>()
+        val pending = AtomicInteger(slots.size)
+        slots.forEach { slot ->
+            runCatching {
+                slot.peer.getStats(RTCStatsCollectorCallback { report ->
+                    var level = 0.0
+                    report.statsMap.values.forEach { stat ->
+                        if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
+                            (stat.members["audioLevel"] as? Number)?.toDouble()?.let { if (it > level) level = it }
+                        }
+                    }
+                    levels[slot.uid] = level
+                    if (pending.decrementAndGet() == 0) publishActiveSpeaker(levels)
+                })
+            }.onFailure {
+                if (pending.decrementAndGet() == 0) publishActiveSpeaker(levels)
+            }
+        }
+    }
+
+    private fun publishActiveSpeaker(levels: Map<String, Double>) {
+        val best = levels.entries.filter { it.value > 0.02 }.maxByOrNull { it.value }
+        val uid = best?.key
+        if (uid != _state.value.activeSpeakerUid) {
+            _state.value = _state.value.copy(activeSpeakerUid = uid)
+        }
+        // Sustained POOR health (3 samples, ~6 s) drops local video to audio-only
+        // so the call stays intelligible instead of freezing for everyone.
+        if (healthMonitor.health.value.level == CallHealthLevel.POOR) poorSamples++ else poorSamples = 0
+        if (poorSamples >= 3 && _state.value.video && !_state.value.cameraOff && !_state.value.screenSharing) {
+            poorSamples = 0
+            downgradeToAudio(auto = true)
+        }
+    }
+
+    /** Manual audio-only switch (the Audio/Video control when already on video). */
+    fun switchToAudio() = downgradeToAudio(auto = false)
+
+    private fun downgradeToAudio(auto: Boolean) {
+        if (!_state.value.video || _state.value.cameraOff) return
+        localVideo?.setEnabled(false)
+        roomRef?.child("participants")?.child(myUid)?.child("video")?.setValue(false)
+        _state.value = _state.value.copy(cameraOff = true, autoDowngradedToAudio = auto)
+        Log.i(TAG, "Group call downgraded to audio-only" + if (auto) " (poor connection)" else " (manual)")
     }
 
     fun switchCamera() {
@@ -1147,6 +1246,7 @@ object GroupCallEngine {
     private fun cleanup(finalStatus: String) {
         if (isClosing) return
         isClosing = true
+        stopStatsSampling()
         roomRef?.child("participants")?.child(myUid)?.removeValue()
         participantsListener?.let { roomRef?.child("participants")?.removeEventListener(it) }
         signalListener?.let { roomRef?.child("signals")?.child(myUid)?.removeEventListener(it) }
@@ -1178,7 +1278,7 @@ object GroupCallEngine {
                 }
             }
         }
-        _state.value = _state.value.copy(status = finalStatus, hostId = "", captionsEnabled = false, recording = false, speaker = false, screenSharing = false)
+        _state.value = _state.value.copy(status = finalStatus, hostId = "", captionsEnabled = false, recording = false, speaker = false, screenSharing = false, activeSpeakerUid = null, autoDowngradedToAudio = false)
     }
 
     private fun fail(message: String) {

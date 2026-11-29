@@ -107,6 +107,9 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
     Scaffold(modifier = Modifier.modernBackdrop(), containerColor = Color.Transparent, topBar = { TopAppBar(colors = modernTopBarColors(), title = { ModernTitle("Convo Chat Premium", if (activePremium) "Active" else "Unlock every feature") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item { PremiumHero(activePremium, me, heroGlow) }
+            // Phase F (§8.4): the essentials on one screen — what you get, the BDT
+            // prices and the trial — before the long details below.
+            item { PremiumAtAGlanceCard(config) }
             // v5.2: rotating benefit spotlight, smart plan picker and a shelf of smart tools.
             item { PremiumSpotlightCard() }
             if (!activePremium) item { PremiumSavingsCard(config.premiumMonthlyPrice, config.premiumYearlyPrice, config.premiumLifetimePrice) }
@@ -272,7 +275,9 @@ private val PREMIUM_PERKS = listOf(
     PremiumPerk(Icons.Default.MusicNote, "Custom ringtone", "নিজের ringtone/ringback", Color(0xFF00897B)),
     PremiumPerk(Icons.Default.Videocam, "Call recording", "সম্মতিসহ call recording ও screenshot", Color(0xFF546E7A)),
     PremiumPerk(Icons.Default.Wallpaper, "Exclusive looks", "Premium chat theme ও animated cover", Color(0xFF8E24AA)),
-    PremiumPerk(Icons.Default.Bolt, "Fast lane", "Upload ও AI request-এ অগ্রাধিকার", Color(0xFFF4511E))
+    PremiumPerk(Icons.Default.Bolt, "Fast lane", "Upload ও AI request-এ অগ্রাধিকার", Color(0xFFF4511E)),
+    PremiumPerk(Icons.Default.Star, "Story highlights", "হাইলাইট করা স্টোরি কখনো মেয়াদোত্তীর্ণ হয় না", Color(0xFFFFB300)),
+    PremiumPerk(Icons.Default.Download, "Offline reels", "রিলস সেভ করে অফলাইনে দেখুন", Color(0xFF1E88E5))
 )
 
 private val PREMIUM_FAQ = listOf(
@@ -332,6 +337,61 @@ private fun PremiumHero(activePremium: Boolean, me: User?, glow: Float) {
                 Text("Verified badge, AI priority, custom ringtone ও আরও ১০টি সুবিধা", color = Color.White.copy(alpha = .9f), textAlign = TextAlign.Center, fontSize = 13.sp)
             }
         }
+    }
+}
+
+/**
+ * Phase F (§8.4): one-screen summary — trial, BDT prices and the implemented
+ * Premium features. Payment is bKash / Nagad / Rocket manual verification;
+ * there is no Play Billing flow (that decision is the user's).
+ */
+@Composable
+private fun PremiumAtAGlanceCard(config: com.ebchat.data.FlagshipConfig) {
+    Card(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Bolt, null, tint = Color(0xFFFF8F00), modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("এক নজরে", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+                "নতুন অ্যাকাউন্টে সাইন-আপের সাথেই ১৪ দিনের Premium ফ্রি ট্রায়াল চালু হয় — কোনো পেমেন্ট লাগে না।",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (config.premiumMonthlyEnabled) AtAGlancePrice("মাসিক", config.premiumMonthlyPrice, Modifier.weight(1f))
+                if (config.premiumYearlyEnabled) AtAGlancePrice("বার্ষিক", config.premiumYearlyPrice, Modifier.weight(1f))
+                if (config.premiumLifetimeEnabled) AtAGlancePrice("লাইফটাইম", config.premiumLifetimePrice, Modifier.weight(1f))
+            }
+            HorizontalDivider()
+            listOf(
+                "Story highlight — স্টোরি কখনো মেয়াদোত্তীর্ণ হবে না",
+                "Offline reels save — ইন্টারনেট ছাড়াই রিলস দেখুন",
+                "Animated Premium ring + Premium themes",
+                "Verified Premium badge + priority support"
+            ).forEach { line ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF43A047), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(line, fontSize = 13.sp)
+                }
+            }
+            Text(
+                "পেমেন্ট: বিকাশ / নগদ / রকেট — Send Money করে Transaction ID দিন; Admin যাচাই করে চালু করবেন। Play Billing নয়।",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun AtAGlancePrice(label: String, price: Int, modifier: Modifier = Modifier) {
+    Column(
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f), RoundedCornerShape(14.dp)).padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("৳$price", fontWeight = FontWeight.Black, fontSize = 18.sp)
     }
 }
 
@@ -452,7 +512,9 @@ private fun PremiumComparisonCard() {
         Triple("Chat, calls, stories", true, true), Triple("Verified Premium badge", false, true),
         Triple("Premium chat themes & covers", false, true), Triple("AI priority & smart tools", false, true),
         Triple("Custom call ringtone", false, true), Triple("Anonymous story preview", false, true),
-        Triple("Direct Admin support", false, true)
+        Triple("Direct Admin support", false, true),
+        Triple("Story highlights (never expire)", false, true), Triple("Offline reels save", false, true),
+        Triple("Animated Premium ring", false, true)
     )
     Card(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

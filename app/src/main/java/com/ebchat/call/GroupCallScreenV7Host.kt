@@ -34,6 +34,9 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -77,15 +80,14 @@ import org.webrtc.SurfaceViewRenderer
  * MainActivity's "group_call" route points here. The old [GroupCallScreen] file
  * stays in the repo until this host is verified on a real device.
  *
- * Known gaps vs the old screen (kept honest, not faked):
- * - No call-health dot data: GroupCallEngine has no CallHealthMonitor, so the
- *   v7 screen gets a default [CallHealth] (no fake signal bars).
- * - No active-speaker detection in the engine: the large tile is the first
- *   remote participant; tap-to-focus, host mute/remove, captions and the
- *   recording hook live only in the old screen for now.
- * - The Audio/Video switch upgrades an audio call to video; there is no
- *   video -> audio downgrade in GroupCallEngine, so the button is a no-op
- *   while already on video.
+ * Phase F (§9) closed the gaps below: the engine now samples real WebRTC
+ * stats (CallHealthMonitor + inbound-rtp audio levels), so the v7 screen
+ * shows a real health dot, the loudest speaker gets the large tile, the
+ * Audio/Video switch goes both ways, sustained POOR health auto-downgrades
+ * local video to audio-only, and tapping a tile opens the host menu
+ * (mute / remove / captions / recording hook). Live captions text and real
+ * call recording are still hooks, not transcription/recording — the toggles
+ * only share the on/off state with the room.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -309,7 +311,12 @@ fun GroupCallScreenV7Host(
         }
     }
 
-    val participants = remember(state.participants, state.video, state.cameraOff, state.muted, state.screenSharing, state.handRaised) {
+    // Phase F (§9): real call health from WebRTC stats (was a default, no-data object).
+    val callHealth by GroupCallEngine.health.collectAsState()
+    // Phase F (§9): tap a tile for the host menu (mute / remove / captions / recording).
+    var hostMenuParticipant by remember { mutableStateOf<CallParticipantV7?>(null) }
+
+    val participants = remember(state.participants, state.video, state.cameraOff, state.muted, state.screenSharing, state.handRaised, state.activeSpeakerUid) {
         buildList {
             add(
                 CallParticipantV7(
@@ -319,6 +326,7 @@ fun GroupCallScreenV7Host(
                     videoOn = state.video && !state.cameraOff,
                     muted = state.muted,
                     isLocal = true,
+                    isActiveSpeaker = state.activeSpeakerUid == localUid,
                     isScreenSharing = state.screenSharing
                 )
             )
@@ -329,7 +337,8 @@ fun GroupCallScreenV7Host(
                         name = (if (it.hand) "✋ " else "") + it.name,
                         image = it.image,
                         videoOn = it.video,
-                        muted = it.muted || it.hostMuted
+                        muted = it.muted || it.hostMuted,
+                        isActiveSpeaker = state.activeSpeakerUid == it.uid
                     )
                 )
             }
@@ -345,7 +354,8 @@ fun GroupCallScreenV7Host(
         cameraOff = state.cameraOff,
         speakerOn = state.speaker,
         screenSharing = state.screenSharing,
-        participants = participants
+        participants = participants,
+        activeSpeakerUid = state.activeSpeakerUid
     )
     val callbacks = CallScreenV7Callbacks(
         onMute = { GroupCallEngine.toggleMute() },
@@ -358,8 +368,9 @@ fun GroupCallScreenV7Host(
                 projectionLauncher.launch(manager.createScreenCaptureIntent())
             }
         },
-        // Audio -> video upgrade; already on video this is a no-op (no downgrade in the engine).
-        onSwitchAudioVideo = { if (!state.video) switchToVideo() },
+        // Phase F (§9): audio <-> video both ways — video now really switches
+        // down to audio (GroupCallEngine.switchToAudio).
+        onSwitchAudioVideo = { if (!state.video) switchToVideo() else GroupCallEngine.switchToAudio() },
         onEnd = { GroupCallEngine.end(); onClose() }
     )
 
@@ -417,8 +428,10 @@ fun GroupCallScreenV7Host(
             else -> {
                 GroupCallScreenV7(
                     state = v7State,
-                    // GroupCallEngine has no CallHealthMonitor — default health, no fake signal.
-                    health = CallHealth(),
+                    // Phase F (§9): real health from WebRTC stats; the dot stays
+                    // grey until the first sample arrives (never fake bars).
+                    health = callHealth,
+                    onParticipantClick = { hostMenuParticipant = it },
                     callbacks = callbacks,
                     videoSlot = { participant ->
                         if (participant.isLocal) {
@@ -440,6 +453,20 @@ fun GroupCallScreenV7Host(
                 )
                 // Add people + raise hand live above the v7 control row (the row
                 // itself has exactly 6 controls and no room for them).
+                // Phase F (§9): say so when poor connection paused our video.
+                if (state.autoDowngradedToAudio && state.status in listOf("connected", "reconnecting", "active")) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = .55f),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 168.dp)
+                    ) {
+                        Text(
+                            "Video paused — poor connection (tap Camera to restart video)",
+                            color = Color.White, style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 if (state.status in listOf("connected", "reconnecting", "active")) {
                     Row(
                         Modifier.align(Alignment.BottomCenter).padding(bottom = 112.dp),
@@ -469,6 +496,46 @@ fun GroupCallScreenV7Host(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Phase F (§9): host menu — mute / remove (host only), captions and the
+        // recording hook, previously only on the old group-call screen.
+        hostMenuParticipant?.let { p ->
+            val isHost = GroupCallEngine.isHost()
+            val target = state.participants.find { it.uid == p.uid }
+            Dialog(onDismissRequest = { hostMenuParticipant = null }) {
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (p.muted) Text("Muted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.captionsEnabled) Text("Captions on", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.recording) Text("Recording on", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        if (isHost && !p.isLocal && target != null) {
+                            Button(onClick = {
+                                GroupCallEngine.hostMuteParticipant(target.uid, !target.hostMuted)
+                                hostMenuParticipant = null
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (target.hostMuted) "Unmute participant" else "Mute participant")
+                            }
+                            Button(
+                                onClick = { GroupCallEngine.removeParticipant(p.uid); hostMenuParticipant = null },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Remove from call") }
+                        }
+                        OutlinedButton(
+                            onClick = { GroupCallEngine.toggleCaptions(); hostMenuParticipant = null },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (state.captionsEnabled) "Disable captions" else "Enable captions") }
+                        if (isHost) {
+                            OutlinedButton(
+                                onClick = { GroupCallEngine.toggleRecordingHook(); hostMenuParticipant = null },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (state.recording) "Stop recording" else "Start recording") }
+                        }
+                        TextButton(onClick = { hostMenuParticipant = null }, modifier = Modifier.fillMaxWidth()) { Text("Close") }
                     }
                 }
             }

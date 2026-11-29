@@ -301,7 +301,9 @@ object CallHistory {
     private var firstSeenAt = 0L
 
     @Synchronized fun ensureStarted(ctx: Context) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        // Phase F (plan §1.5 F3): guarded — without Firebase config
+        // getInstance() throws; an unconfigured build must stay offline, not crash.
+        val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
         if (ownerUid != uid) {
             ownerUid = uid
             active = null

@@ -208,6 +208,8 @@ fun GroupCallScreenV7(
     health: CallHealth = CallHealth(),
     callbacks: CallScreenV7Callbacks = CallScreenV7Callbacks(),
     modifier: Modifier = Modifier,
+    // Phase F (§9): tap a tile to open the host menu (mute / remove / captions).
+    onParticipantClick: (CallParticipantV7) -> Unit = {},
     videoSlot: @Composable BoxScope.(CallParticipantV7) -> Unit = {}
 ) {
     val participants = state.participants
@@ -223,6 +225,7 @@ fun GroupCallScreenV7(
                 Box(
                     Modifier.fillMaxWidth().weight(1f).padding(12.dp)
                         .clip(RoundedCornerShape(20.dp)).background(Color(0xFF1C2733))
+                        .clickable { onParticipantClick(active) }
                 ) {
                     videoSlot(active)
                     if (!active.videoOn) {
@@ -254,6 +257,7 @@ fun GroupCallScreenV7(
                         Box(
                             Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xFF1C2733))
+                                .clickable { onParticipantClick(participant) }
                         ) {
                             videoSlot(participant)
                             if (!participant.videoOn) {

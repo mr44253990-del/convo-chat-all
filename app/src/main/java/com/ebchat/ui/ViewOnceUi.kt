@@ -64,12 +64,14 @@ import com.ebchat.data.MessageActions
 
 /** Sets FLAG_SECURE on the Activity window while view-once media is on screen. */
 fun applyViewOnceSecure(activity: Activity) {
-    activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    // Phase F (§9): ref-counted via ScreenshotGuard — closing the viewer must
+    // never clear a flag the chat/call route still needs.
+    ScreenshotGuard.acquire(activity, ScreenshotGuard.Owner.VIEW_ONCE)
 }
 
 /** Removes the FLAG_SECURE set by [applyViewOnceSecure]. */
 fun clearViewOnceSecure(activity: Activity) {
-    activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    ScreenshotGuard.release(activity, ScreenshotGuard.Owner.VIEW_ONCE)
 }
 
 /** Send-box toggle: "1" badge means the next photo/video is sent as view-once. */

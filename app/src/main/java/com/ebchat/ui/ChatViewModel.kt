@@ -1412,6 +1412,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun listenStorageRoutingConfig() {
+        // Phase F (plan §1.3): without Firebase config getInstance() throws;
+        // an unconfigured build must stay offline, not crash in init.
+        try {
         storageConfigListener?.remove()
         storageConfigListener = FirebaseFirestore.getInstance().collection("app_config").document("storage")
             .addSnapshotListener { document, error ->
@@ -1443,6 +1446,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     _storageSetupHealth.value = StorageSetupHealth(message = "No saved storage settings; existing mixed storage route is active")
                 }
             }
+        } catch (e: Exception) {
+            Log.w("STORAGE_CONFIG", "Firebase not configured — storage routing unavailable: ${e.message}")
+        }
     }
 
     fun saveStorageRoutingConfig(
@@ -1597,6 +1603,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun listenFlagshipControl() {
+        // Phase F (plan §1.3): without Firebase config getInstance() throws;
+        // an unconfigured build must stay offline, not crash in init.
+        try {
         CloudMessageStore.init(getApplication())
         AiPublicInfo.listen()
         flagshipListener?.remove()
@@ -1629,6 +1638,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             override fun onCancelled(error: DatabaseError) { Log.e("FLAGSHIP", "RTDB config failed: ${error.message}") }
         }.also { ref.addValueEventListener(it) }
         listenFeatureRequestsIfAdmin()
+        } catch (e: Exception) {
+            Log.w("FLAGSHIP", "Firebase not configured — flagship config unavailable: ${e.message}")
+        }
     }
 
     private fun listenFeatureRequestsIfAdmin() {
@@ -3742,6 +3754,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .addOnFailureListener { onResult(false, it.localizedMessage ?: "Spotlight failed") }
     }
 
+    /**
+     * Phase F (§8.4): Premium story highlight — pins one of your own stories so it
+     * never expires after 12 hours. Premium-gated and own-story-only, mirroring
+     * [spotlightStory]; a free user gets "Premium is required", never a fake pin.
+     */
+    fun toggleStoryHighlight(story: Story, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val me = getCurrentUserOrFallback() ?: return onResult(false, "Sign in again")
+        val active = hasActivePremiumEntitlement()
+        if (!active || story.senderId != me.uid) return onResult(false, "Story highlights are part of Convo Premium")
+        FirebaseFirestore.getInstance().collection("stories").document(story.id)
+            .update("highlighted", !story.highlighted)
+            .addOnSuccessListener { onResult(true, if (story.highlighted) "Highlight removed" else "Story highlighted — it will not expire") }
+            .addOnFailureListener { onResult(false, it.localizedMessage ?: "Highlight failed") }
+    }
+
     fun recordStoryView(story: Story) {
         val me = getCurrentUserOrFallback() ?: return
         val premiumActive = me.isPremium && (me.premiumPlan == "lifetime" || me.premiumUntil > System.currentTimeMillis())
@@ -5013,7 +5040,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 cacheDao.getAllStories().firstOrNull()?.let { cached ->
                     if (_storiesState.value.isEmpty()) {
                         val now = System.currentTimeMillis()
-                        _storiesState.value = cached.map { it.toStory() }.filter { now - it.timestamp <= 12 * 60 * 60 * 1000 }
+                        _storiesState.value = cached.map { it.toStory() }.filter { now - it.timestamp <= 12 * 60 * 60 * 1000 || it.highlighted }
                     }
                 }
             } catch (e: Exception) {
@@ -5062,15 +5089,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 audioUrl = doc.getString("audioUrl") ?: "",
                                 audioTitle = doc.getString("audioTitle") ?: "",
                                 audioArtist = doc.getString("audioArtist") ?: "",
-                                audioProvider = doc.getString("audioProvider") ?: ""
+                                audioProvider = doc.getString("audioProvider") ?: "",
+                                // Phase F (§8.4): Premium highlight.
+                                highlighted = doc.getBoolean("highlighted") ?: false
                             )
                         } catch (e: Exception) {
                             null
                         }
 
                         if (story != null) {
-                            // 12 hours check (12h = 12 * 60 * 60 * 1000 ms)
-                            if (now - story.timestamp <= 12 * 60 * 60 * 1000) {
+                            // 12 hours check (12h = 12 * 60 * 60 * 1000 ms).
+                            // Phase F (§8.4): a Premium-highlighted story never expires —
+                            // it is kept (and its media is not deleted) past 12 hours.
+                            if (now - story.timestamp <= 12 * 60 * 60 * 1000 || story.highlighted) {
                                 list.add(story)
                             } else {
                                 // Expired story: remove media storage first, then metadata/cache.

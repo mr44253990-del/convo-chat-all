@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
@@ -13,13 +14,17 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
 
 @androidx.media3.common.util.UnstableApi
 object VideoPlayerManager {
-    private const val CACHE_BYTES = 512L * 1024L * 1024L
+    // Phase F (§8.3 / plan §4.2): reels cache is 250 MB, not 512 MB — the
+    // 250 MB cap is the researched budget; the player pool stays at one
+    // shared ExoPlayer (≤ 2), so reels never spawn a player per page.
+    private const val CACHE_BYTES = 250L * 1024L * 1024L
     private const val PRELOAD_BYTES = 3L * 1024L * 1024L
     private var cache: SimpleCache? = null
     private var cacheFactory: CacheDataSource.Factory? = null
@@ -52,7 +57,17 @@ object VideoPlayerManager {
         if (currentUrl != url) {
             currentUrl = url
             val uri = if (url.startsWith("/")) Uri.fromFile(File(url)) else Uri.parse(url)
-            exo.setMediaItem(MediaItem.fromUri(uri))
+            if (url.startsWith("/")) {
+                // Phase F (§8.4): a saved offline reel is a local file — the HTTP
+                // cache data source cannot open file:// URIs, so local files play
+                // through a plain data source on the same shared player.
+                exo.setMediaSource(
+                    ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context.applicationContext))
+                        .createMediaSource(MediaItem.fromUri(uri))
+                )
+            } else {
+                exo.setMediaItem(MediaItem.fromUri(uri))
+            }
             exo.prepare()
         } else if (exo.playerError != null || exo.playbackState == Player.STATE_IDLE) {
             // A previous network error leaves the player idle; retry instead of staying blank.

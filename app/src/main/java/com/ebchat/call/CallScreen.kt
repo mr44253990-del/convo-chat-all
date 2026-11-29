@@ -77,10 +77,11 @@ class IncomingCallActivity : ComponentActivity() {
         alive = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Incoming-call screen honours Privacy → Screenshot protection (off by default).
+        // Phase F (§9): ref-counted via ScreenshotGuard.
         if (com.ebchat.security.PrivacyPreferences.load(this).preventScreenshotOnSensitiveScreens) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            com.ebchat.ui.ScreenshotGuard.acquire(this, com.ebchat.ui.ScreenshotGuard.Owner.CALL)
         } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            com.ebchat.ui.ScreenshotGuard.release(this, com.ebchat.ui.ScreenshotGuard.Owner.CALL)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -214,12 +215,15 @@ fun CallScreen(
     val protectScreens by com.ebchat.security.PrivacyPreferences.settings.collectAsState()
     LaunchedEffect(effectiveVideo, state.screenSharing, protectScreens.preventScreenshotOnSensitiveScreens) {
         val window = (view.context as? Activity)?.window
+        val activity = view.context as? Activity
         // Screen sharing always needs to be capturable; otherwise the user's own
         // screenshot preference decides. Defaults to off so normal screenshots work.
+        // Phase F (§9): FLAG_SECURE is ref-counted via ScreenshotGuard — this
+        // screen can no longer clear a flag the chat route or view-once holds.
         if (state.screenSharing || !protectScreens.preventScreenshotOnSensitiveScreens) {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            com.ebchat.ui.ScreenshotGuard.release(activity, com.ebchat.ui.ScreenshotGuard.Owner.CALL)
         } else {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            com.ebchat.ui.ScreenshotGuard.acquire(activity, com.ebchat.ui.ScreenshotGuard.Owner.CALL)
         }
         if (effectiveVideo) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -238,9 +242,12 @@ fun CallScreen(
         }
     }
     DisposableEffect(Unit) {
-        val window = (view.context as? Activity)?.window
+        val activity = view.context as? Activity
+        val window = activity?.window
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            // Phase F (§9): release only this screen's own owner — never clear
+            // a flag another screen still needs.
+            com.ebchat.ui.ScreenshotGuard.release(activity, com.ebchat.ui.ScreenshotGuard.Owner.CALL)
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }

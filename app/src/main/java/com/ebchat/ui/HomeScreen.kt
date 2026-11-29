@@ -67,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -405,6 +407,50 @@ fun HomeScreen(
                     }
                 }
 
+                // Phase F (§8.2): the chats tab uses the shared Convo Glass
+                // FrostedTopBar (search stays pinned; the header below collapses
+                // on scroll). Every other tab keeps the branded TopAppBar.
+                if (currentTab == 1) {
+                    FrostedTopBar(
+                        title = {
+                            CompactTopSearch(
+                                query = searchQuery,
+                                onQuery = { searchQuery = it; viewModel.searchUsers(it) },
+                                placeholder = tr("Search users by name...")
+                            )
+                        },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+                        actions = {
+                            Box {
+                                IconButton(onClick = { showFilterMenu = true }) {
+                                    Icon(if (chatFilter != "all") Icons.Default.FilterAlt else Icons.Default.Tune, contentDescription = "Chat filters & tools", tint = if (chatFilter != "all") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                }
+                                DropdownMenu(
+                                    expanded = showFilterMenu,
+                                    onDismissRequest = { showFilterMenu = false },
+                                    modifier = Modifier.shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface)
+                                ) {
+                                    ChatFilterMenu(
+                                        filter = chatFilter, onFilter = {
+                                            chatFilter = it
+                                            chatFolder = when (it) {
+                                                "unread" -> ChatFolder.UNREAD
+                                                "archived" -> ChatFolder.ARCHIVED
+                                                else -> ChatFolder.ALL
+                                            }
+                                        },
+                                        discoveryOpen = showChatTools, onToggleDiscovery = { showChatTools = !showChatTools },
+                                        onSaved = { ProTools.open("saved") }, onCalls = { ProTools.open("calls") }, onSearchChats = { ProTools.open("search") },
+                                        onDone = { showFilterMenu = false }
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { if (lockEnabled) showLockDisableConfirm = true else showLockSetup = true }) {
+                                Icon(if (lockEnabled) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = if (lockEnabled) "App lock enabled" else "Set app lock", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    )
+                } else {
                 val glassPrimary = MaterialTheme.colorScheme.primary
                 val glassTertiary = MaterialTheme.colorScheme.tertiary
                 val glassSurface = MaterialTheme.colorScheme.surface
@@ -641,6 +687,7 @@ fun HomeScreen(
                             )
                         }
                 )
+                } // Phase F: close the `else` (branded TopAppBar) branch
                     }
                 }
             }
@@ -1040,6 +1087,22 @@ fun HomeScreen(
                                     AnimatedVisibility(visible = showChatTools, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                                         Box(Modifier.padding(top = 6.dp)) { ContactsDiscoveryCard(viewModel, users, onUserSelected) }
                                     }
+                                    // Phase F (§8.2): story ring strip above the chat list,
+                                    // reusing the Phase B ring logic (§5). It collapses with
+                                    // the header on scroll, like the notes strip below.
+                                    if (storyPlaybackQueue.isNotEmpty()) {
+                                        StoriesHorizontalSection(
+                                            viewModel = viewModel,
+                                            stories = storyPlaybackQueue,
+                                            onStorySelected = { story ->
+                                                viewModel.recordStoryView(story)
+                                                selectedStoryIndex = storyPlaybackQueue.indexOfFirst { it.id == story.id }.takeIf { it >= 0 }
+                                            },
+                                            // Seen stories route to the profile / message screen (§5).
+                                            onProfileSelected = { user -> onProfileSelected(user) }
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                    }
                                     Spacer(Modifier.height(10.dp))
                                     val friendIds = currentUser?.friends.orEmpty().toSet()
                                     val noteMe = currentUser?.uid?.let { friendNotes[it] }
@@ -1102,17 +1165,61 @@ fun HomeScreen(
                             ) {
                                 items(displayedChatUsers.sortedByDescending { ConversationPrefs.isPinned(context, it.uid) }, key = { it.uid }) { user ->
                                     val hasActiveStory = stories.any { it.senderId == user.uid }
-                                    ChatConversationUserItem(
-                                        user = user,
-                                        viewModel = viewModel,
-                                        hasActiveStory = hasActiveStory,
-                                        isMuted = user.uid in mutedUsers,
-                                        onSelect = { onUserSelected(user) },
-                                        onLongPress = {
-                                            selectedChatForMenu = user
-                                            showChatActionMenu = true
+                                    // Phase F (§8.2): swipe right = Pin / unpin, swipe left =
+                                    // Archive. The action runs and the row snaps back; Mute
+                                    // stays in the long-press menu. (The list-level horizontal
+                                    // drag that switches folders only fires off-row.)
+                                    val dismissState = rememberSwipeToDismissBoxState(
+                                        confirmValueChange = { value ->
+                                            when (value) {
+                                                SwipeToDismissBoxValue.StartToEnd -> {
+                                                    val nowPinned = !ConversationPrefs.isPinned(context, user.uid)
+                                                    ConversationPrefs.setPinned(context, user.uid, nowPinned)
+                                                    Toast.makeText(context, if (nowPinned) "Pinned" else "Unpinned", Toast.LENGTH_SHORT).show()
+                                                    false
+                                                }
+                                                SwipeToDismissBoxValue.EndToStart -> {
+                                                    ConversationPrefs.setArchived(context, user.uid, true)
+                                                    Toast.makeText(context, "Archived — find it in the Archived folder", Toast.LENGTH_SHORT).show()
+                                                    false
+                                                }
+                                                SwipeToDismissBoxValue.Settled -> false
+                                            }
                                         }
                                     )
+                                    SwipeToDismissBox(
+                                        state = dismissState,
+                                        backgroundContent = {
+                                            val target = dismissState.targetValue
+                                            if (target != SwipeToDismissBoxValue.Settled) {
+                                                val isPin = target == SwipeToDismissBoxValue.StartToEnd
+                                                Box(
+                                                    Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))
+                                                        .background(if (isPin) Color(0xFF2E7DFF) else Color(0xFF616161))
+                                                        .padding(horizontal = 18.dp),
+                                                    contentAlignment = if (isPin) Alignment.CenterStart else Alignment.CenterEnd
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(if (isPin) Icons.Default.PushPin else Icons.Default.Archive, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(if (isPin) "Pin" else "Archive", color = Color.White, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        ChatConversationUserItem(
+                                            user = user,
+                                            viewModel = viewModel,
+                                            hasActiveStory = hasActiveStory,
+                                            isMuted = user.uid in mutedUsers,
+                                            onSelect = { onUserSelected(user) },
+                                            onLongPress = {
+                                                selectedChatForMenu = user
+                                                showChatActionMenu = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2665,7 +2772,8 @@ fun HomeScreen(
                             initialPostId = selectedReelPostId,
                             onProfileSelected = onProfileSelected,
                             onCreateReel = { viewModel.prepareComposer("reel"); onCreatePost() },
-                            onClose = { viewModel.setCurrentTab(0) }
+                            onClose = { viewModel.setCurrentTab(0) },
+                            onPremium = onPremium
                         )
                     }
                 }
@@ -3158,7 +3266,8 @@ fun HomeScreen(
                 storyPlaybackQueue.getOrNull(idx)?.let(viewModel::recordStoryView)
                 selectedStoryIndex = idx
             },
-            onSpotlight = { story -> viewModel.spotlightStory(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } }
+            onSpotlight = { story -> viewModel.spotlightStory(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } },
+            onHighlight = { story -> viewModel.toggleStoryHighlight(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } }
         )
     }
 
@@ -3453,6 +3562,7 @@ fun FullScreenStoryViewer(
     onComment: (Story, String) -> Unit,
     onDelete: (Story) -> Unit,
     onSpotlight: (Story) -> Unit,
+    onHighlight: (Story) -> Unit = {},
     onJumpToIndex: (Int) -> Unit = {}
 ) {
     var replyText by remember(storyIndex) { mutableStateOf("") }
@@ -3628,11 +3738,13 @@ fun FullScreenStoryViewer(
                                 fontSize = 11.sp
                             )
                         }
-                        if (story.senderId == FirebaseAuth.getInstance().currentUser?.uid) {
+                        if (story.senderId == FirebaseAuthSafe.currentUserUid()) {
                             val totalViews = story.viewCounts.values.sum()
                             val rewatches = (totalViews - story.viewers.size).coerceAtLeast(0)
                             Column(horizontalAlignment = Alignment.End) { Text("${story.viewers.size} viewers", color = Color.White, fontSize = 10.sp); Text("$rewatches rewatches", color = Color(0xFFFFD166), fontSize = 9.sp) }
                             IconButton(onClick = { onSpotlight(story) }) { Icon(Icons.Default.AutoAwesome, "Weekly story spotlight", tint = Color(0xFFFFD166)) }
+                            // Phase F (§8.4): Premium highlight — pin this story so it never expires.
+                            IconButton(onClick = { onHighlight(story) }) { Icon(if (story.highlighted) Icons.Default.Star else Icons.Default.StarOutline, if (story.highlighted) "Remove story highlight" else "Highlight story (Premium)", tint = Color(0xFFFFD166)) }
                             IconButton(onClick = { onDelete(story) }) {
                                 Icon(Icons.Outlined.Delete, "Delete story", tint = Color.White)
                             }
@@ -3759,9 +3871,19 @@ fun ReelsFeedScreen(
     initialPostId: String? = null,
     onProfileSelected: (User) -> Unit,
     onCreateReel: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onPremium: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    // Phase F (§8.4): saved offline reels (Premium) live in this dialog.
+    var showSavedReels by remember { mutableStateOf(false) }
+    var savedVersion by remember { mutableIntStateOf(0) }
+    var playSavedIndex by remember { mutableStateOf<Int?>(null) }
+    val savedReels = remember(showSavedReels, savedVersion) {
+        OfflineReels.list(context).map { saved ->
+            Post(id = saved.postId, videoUrl = saved.file.absolutePath, senderName = "Saved reel", timestamp = saved.savedAt)
+        }
+    }
     val reels = remember(posts) {
         posts.filter { (it.videoUrl.isNotBlank() || it.thumbnailUrl.isNotBlank()) && (it.isReel || it.r2ObjectKeys.isNotEmpty()) && !it.isAdminReel }
             .sortedWith(compareByDescending<Post> { it.timestamp }.thenBy { it.id })
@@ -3798,13 +3920,93 @@ fun ReelsFeedScreen(
             ImmersiveVideoPage(
                 post = source, owner = users.find { it.uid == source.senderId },
                 isActive = pager.currentPage == page, viewModel = viewModel, pageKey = page,
-                onProfileSelected = { user -> VideoPlayerManager.pause(); onProfileSelected(user) }
+                onProfileSelected = { user -> VideoPlayerManager.pause(); onProfileSelected(user) },
+                onPremium = onPremium
             )
         }
         IconButton(
             onClick = onClose,
             modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.statusBars).padding(10.dp).background(Color.Black.copy(.28f), CircleShape)
         ) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+        if (savedReels.isNotEmpty()) {
+            Surface(
+                onClick = { showSavedReels = true },
+                color = Color.Black.copy(.45f), shape = CircleShape,
+                modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(10.dp)
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.DownloadDone, null, tint = Color(0xFFFFD166), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Saved offline (${savedReels.size})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+    if (showSavedReels) {
+        SavedReelsDialog(
+            saved = savedReels,
+            onPlay = { index -> playSavedIndex = index; showSavedReels = false },
+            onDelete = { post -> OfflineReels.delete(context, post.id); savedVersion++ },
+            onDismiss = { showSavedReels = false }
+        )
+    }
+    playSavedIndex?.let { index ->
+        VerticalVideoFeedDialog(
+            videos = savedReels,
+            startIndex = index.coerceIn(savedReels.indices),
+            users = users,
+            viewModel = viewModel,
+            onProfileSelected = onProfileSelected,
+            onDismiss = { playSavedIndex = null }
+        )
+    }
+}
+
+/** Phase F (§8.4): the Premium member's offline shelf — play or delete saved reels. */
+@Composable
+private fun SavedReelsDialog(
+    saved: List<Post>,
+    onPlay: (Int) -> Unit,
+    onDelete: (Post) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(0.dp)
+        ) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Saved offline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close") }
+                }
+                Text("Premium • plays without a connection • up to ${OfflineReels.MAX_SAVED} reels", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                if (saved.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No reels saved yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(saved, key = { it.id }) { post ->
+                            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().clickable { onPlay(saved.indexOf(post)) }) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(if (post.title.isNotBlank()) post.title else "Saved reel", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(post.timestamp)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { onDelete(post) }) { Icon(Icons.Default.DeleteOutline, "Delete saved reel", tint = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3859,7 +4061,8 @@ private fun ImmersiveVideoPage(
     isActive: Boolean,
     viewModel: ChatViewModel,
     onProfileSelected: (User) -> Unit,
-    pageKey: Int = 0
+    pageKey: Int = 0,
+    onPremium: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var isPaused by remember(post.id) { mutableStateOf(false) }
@@ -3953,6 +4156,22 @@ private fun ImmersiveVideoPage(
             ReelSideAction(Icons.Default.Share, "Share") {
                 val shareText = listOf(post.title, post.text, post.videoUrl).filter { it.isNotBlank() }.joinToString("\n")
                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareText) }, "Share reel"))
+            }
+            // Phase F (§8.4): offline save is Premium-gated for real — a free user
+            // sees the lock + the Premium page, never a fake download.
+            val reelScope = rememberCoroutineScope()
+            var savedOffline by remember(post.id) { mutableStateOf(OfflineReels.isSaved(context, post.id)) }
+            ReelSideAction(if (savedOffline) Icons.Default.DownloadDone else Icons.Default.Download, if (savedOffline) "Saved" else "Save") {
+                if (savedOffline) { Toast.makeText(context, "Already saved for offline", Toast.LENGTH_SHORT).show(); return@ReelSideAction }
+                if (!PremiumGate.canUse(currentUser, PremiumGate.Feature.OFFLINE_REELS_SAVE)) {
+                    Toast.makeText(context, "Offline reels save is part of Convo Premium", Toast.LENGTH_LONG).show()
+                    onPremium()
+                    return@ReelSideAction
+                }
+                OfflineReels.save(context, reelScope, post) { ok, message ->
+                    if (ok) savedOffline = true
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -4408,7 +4627,7 @@ fun StoriesHorizontalSection(
             // tap opens the viewer; seen = thin grey ring and tap opens the profile /
             // message screen; my own story always shows "+" / "Your story", no ring.
             // Expired (12h) stories never reach this list — the loader deletes them.
-            val myUid = FirebaseAuth.getInstance().currentUser?.uid
+            val myUid = FirebaseAuthSafe.currentUserUid()
             val ringState = when {
                 story.senderId == myUid -> StoryRingState.MINE
                 group.any { myUid == null || myUid !in it.viewers } -> StoryRingState.UNSEEN
@@ -4445,6 +4664,12 @@ fun StoriesHorizontalSection(
                     if (group.size > 1) {
                         Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.align(Alignment.TopEnd)) {
                             Text(group.size.toString(), color = MaterialTheme.colorScheme.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                        }
+                    }
+                    // Phase F (§8.4): a highlighted story shows a gold star.
+                    if (group.any { it.highlighted }) {
+                        Box(Modifier.align(Alignment.TopStart).size(20.dp).clip(CircleShape).background(Color(0xFFFFD166)).border(2.dp, MaterialTheme.colorScheme.surface, CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Star, "Highlighted story", tint = Color(0xFF3A2B00), modifier = Modifier.size(12.dp))
                         }
                     }
                     if (users.find { it.uid == story.senderId }?.isOnline == true) {
@@ -4499,7 +4724,7 @@ fun SocialPostItem(post: Post, viewModel: ChatViewModel, onProfileSelected: (Use
     var sendPostQuery by remember { mutableStateOf("") }
     var showLikers by remember { mutableStateOf(false) }
     var playInlineVideo by remember(post.id) { mutableStateOf(false) }
-    val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+    val currentUserId = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull() ?: ""
     val savedPostIds by viewModel.savedPostIds.collectAsState()
     val postSaved = post.id in savedPostIds
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -5252,7 +5477,7 @@ fun ChatConversationUserItem(
     // Collect the dynamic last message between currentUser and otherUser
     val lastMessageState by viewModel.getLastMessageFlow(user.uid).collectAsState(initial = null)
     
-    val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+    val currentUserId = FirebaseAuthSafe.currentUserUid() ?: ""
     val unreadCounts by viewModel.unreadCountsState.collectAsState()
     val unreadCount = unreadCounts[user.uid] ?: 0
     val hasUnread = unreadCount > 0
@@ -5260,6 +5485,10 @@ fun ChatConversationUserItem(
     // Premium conversation row: one clean surface, an unread accent rail instead of a heavy
     // border, a larger avatar with a real presence ring, and a two-line message preview.
     val accent = MaterialTheme.colorScheme.primary
+    // Phase F (§8.4): Premium members get an animated gold ring on their avatar.
+    val isPremiumUser = PremiumGate.isPremiumActive(user)
+    val ringMotion = rememberInfiniteTransition(label = "premium_ring")
+    val ringAngle by ringMotion.animateFloat(0f, 360f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "premium_ring_angle")
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -5300,6 +5529,20 @@ fun ChatConversationUserItem(
                     Modifier
                         .size(56.dp)
                         .border(2.5.dp, Brush.linearGradient(listOf(Color(0xFFFF6FB5), Color(0xFFFFB25A), Color(0xFF8B7BFF))), CircleShape)
+                        .padding(3.dp)
+                } else if (isPremiumUser) {
+                    // Animated gold ring: a rotating sweep-gradient circle.
+                    Modifier
+                        .size(56.dp)
+                        .drawBehind {
+                            rotate(ringAngle) {
+                                drawCircle(
+                                    brush = Brush.sweepGradient(listOf(Color(0xFFFFD166), Color(0xFFFF8A3D), Color(0xFFB07CFF), Color(0xFFFFD166))),
+                                    radius = size.minDimension / 2f - 2.dp.toPx(),
+                                    style = Stroke(width = 2.5.dp.toPx())
+                                )
+                            }
+                        }
                         .padding(3.dp)
                 } else {
                     Modifier

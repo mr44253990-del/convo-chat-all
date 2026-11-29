@@ -129,7 +129,9 @@ data class Story(
     val audioTitle: String = "",
     val audioArtist: String = "",
     /** Audio library provider ("audius" | "itunes" | "deezer" | ...); blank when no song. */
-    val audioProvider: String = ""
+    val audioProvider: String = "",
+    /** Phase F (§8.4): Premium highlight — a highlighted story never expires after 12 hours. */
+    val highlighted: Boolean = false
 )
 
 data class StoryComment(

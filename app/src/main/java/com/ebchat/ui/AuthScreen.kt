@@ -60,6 +60,14 @@ import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.launch
 import java.util.*
 
+/** True when the user turned animations off system-wide (ANIMATOR_DURATION_SCALE = 0). */
+private fun isReducedMotion(context: android.content.Context): Boolean = runCatching {
+    android.provider.Settings.Global.getFloat(
+        context.contentResolver,
+        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+    ) == 0f
+}.getOrDefault(false)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthScreen(
@@ -67,14 +75,22 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
+    // Phase F (§8.1): reduced motion — entrance and gradients go static.
+    val reducedMotion = remember { isReducedMotion(context) }
+    // Phase F (§8.1): the Google button is disabled with an inline reason when the
+    // web client ID is still the placeholder — never a Toast, never a crash.
+    val googleClientId = remember { runCatching { context.getString(R.string.google_web_client_id) }.getOrNull().orEmpty() }
+    val googleConfigured = googleClientId.isNotBlank() && googleClientId != "YOUR_GOOGLE_WEB_CLIENT_ID"
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     suspend fun requestGoogleCredential(preferredEmail: String? = null): Credential {
         // v7: no longer reads R.string.default_web_client_id (that resource is only
         // generated when google-services.json is present, and that file is not in git).
         // The Web client ID now lives in R.string.google_web_client_id — see strings.xml.
-        val serverClientId = context.getString(R.string.google_web_client_id)
-        require(serverClientId.isNotBlank() && serverClientId != "YOUR_GOOGLE_WEB_CLIENT_ID") {
+        // Phase F (§8.1): a placeholder ID must never throw at the tap site — the
+        // button is disabled + explained inline instead (see googleConfigured).
+        val serverClientId = googleClientId
+        check(googleConfigured) {
             "Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)"
         }
         if (preferredEmail.isNullOrBlank()) {
@@ -202,7 +218,7 @@ fun AuthScreen(
     // Dynamic multi-color animated gradient that cycles beautifully
     val infiniteTransition = rememberInfiniteTransition(label = "gradient_colors")
     
-    val color1 by infiniteTransition.animateColor(
+    val animatedColor1 by infiniteTransition.animateColor(
         initialValue = Color(0xFF673AB7), // Deep Violet
         targetValue = Color(0xFFE91E63),  // Warm Magenta
         animationSpec = infiniteRepeatable(
@@ -211,7 +227,7 @@ fun AuthScreen(
         ),
         label = "color1"
     )
-    val color2 by infiniteTransition.animateColor(
+    val animatedColor2 by infiniteTransition.animateColor(
         initialValue = Color(0xFF00BCD4), // Neon Teal/Cyan
         targetValue = Color(0xFFFF9800),  // Sunset Gold/Orange
         animationSpec = infiniteRepeatable(
@@ -220,7 +236,7 @@ fun AuthScreen(
         ),
         label = "color2"
     )
-    val color3 by infiniteTransition.animateColor(
+    val animatedColor3 by infiniteTransition.animateColor(
         initialValue = Color(0xFF3F51B5), // Indigo
         targetValue = Color(0xFF9C27B0),  // Deep Purple
         animationSpec = infiniteRepeatable(
@@ -228,6 +244,11 @@ fun AuthScreen(
             repeatMode = RepeatMode.Reverse
         ),
         label = "color3"
+
+    // Phase F (§8.1): reduced motion — static brand colours, no drifting gradient.
+    val color1 = if (reducedMotion) Color(0xFF673AB7) else animatedColor1
+    val color2 = if (reducedMotion) Color(0xFF00BCD4) else animatedColor2
+    val color3 = if (reducedMotion) Color(0xFF3F51B5) else animatedColor3
     )
 
     val loginPrefs = remember { context.getSharedPreferences("convo_login", android.content.Context.MODE_PRIVATE) }
@@ -250,8 +271,8 @@ fun AuthScreen(
     // fades and glides up ~460 ms after the screen appears.
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    val enterAlpha by animateFloatAsState(if (entered) 1f else 0f, tween(420), label = "auth_enter")
-    val enterSlide by animateDpAsState(if (entered) 0.dp else 20.dp, tween(460, easing = FastOutSlowInEasing), label = "auth_slide")
+    val enterAlpha by animateFloatAsState(if (entered || reducedMotion) 1f else 0f, tween(420), label = "auth_enter")
+    val enterSlide by animateDpAsState(if (entered || reducedMotion) 0.dp else 20.dp, tween(460, easing = FastOutSlowInEasing), label = "auth_slide")
 
     val orbTransition = rememberInfiniteTransition(label = "auth_orbs")
     val orbDrift by orbTransition.animateFloat(
@@ -260,15 +281,19 @@ fun AuthScreen(
         animationSpec = infiniteRepeatable(tween(5200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "orb_drift"
     )
-    val orbPulse by orbTransition.animateFloat(
+    val animatedOrbPulse by orbTransition.animateFloat(
         initialValue = 0.62f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "orb_pulse"
     )
+    val orbPulse = if (reducedMotion) 1f else animatedOrbPulse
 
     val startGoogle: () -> Unit = {
         scope.launch {
+            // Phase F (§8.1): unreachable from the UI when unconfigured (button
+            // disabled), but never throw from here either.
+            if (!googleConfigured) return@launch
             try {
                 val credential = requestGoogleCredential()
                 if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -298,6 +323,7 @@ fun AuthScreen(
                 .widthIn(max = 560.dp)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 18.dp, vertical = 14.dp)
                 .alpha(enterAlpha)
                 .offset(y = enterSlide),
@@ -524,10 +550,18 @@ fun AuthScreen(
                             Text("  OR  ", color = lp.textSoft, fontSize = 11.sp)
                             HorizontalDivider(Modifier.weight(1f))
                         }
-                        OutlinedButton(onClick = startGoogle, enabled = !authLoading, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
+                        OutlinedButton(onClick = startGoogle, enabled = !authLoading && googleConfigured, modifier = Modifier.fillMaxWidth().height(52.dp), shape = CircleShape) {
                             Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
                             Spacer(Modifier.width(12.dp))
                             Text(tr("Continue with Google"), fontWeight = FontWeight.Bold, color = lp.text)
+                        }
+                        // Phase F (§8.1): inline reason, not a Toast, when Google is unconfigured.
+                        if (!googleConfigured) {
+                            Text(
+                                "Google sign-in isn't set up for this build yet — use email or phone instead.",
+                                color = lp.textSoft, fontSize = 12.sp, textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                            )
                         }
                     }
                 }
@@ -804,12 +838,13 @@ fun AuthScreen(
                     }
 
                     // Gradient CTA with a soft animated neon edge.
-                    val ctaGlow by infiniteTransition.animateFloat(
+                    val animatedCtaGlow by infiniteTransition.animateFloat(
                         initialValue = .28f,
                         targetValue = .62f,
                         animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
                         label = "auth_cta_glow"
                     )
+                    val ctaGlow = if (reducedMotion) .45f else animatedCtaGlow
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -882,13 +917,21 @@ fun AuthScreen(
                                 }
                             }
                         },
-                        enabled = !authLoading,
+                        enabled = !authLoading && googleConfigured,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
                         shape = CircleShape
                     ) {
                         Text("G", fontWeight = FontWeight.ExtraBold, color = Color(0xFF4285F4), fontSize = 19.sp)
                         Spacer(Modifier.width(12.dp))
                         Text(if (isLoginMode) "Continue with Google" else "Sign up with Google", fontWeight = FontWeight.Bold)
+                    }
+                    // Phase F (§8.1): inline reason, not a Toast, when Google is unconfigured.
+                    if (!googleConfigured) {
+                        Text(
+                            "Google sign-in isn't set up for this build yet — use email or phone instead.",
+                            color = lp.textSoft, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
                     }
                 }
             }
