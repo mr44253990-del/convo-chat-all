@@ -1,5 +1,14 @@
 # Unified Supabase Storage Worker
 
+> **v7.1 Phase E:** this Worker is now the multi-provider storage router
+> (R2 + B2 + Cloudinary + Supabase, ImgBB/Pixeldrain optional). See
+> [`docs/STORAGE-V71.md`](STORAGE-V71.md) for the router, the new
+> `/storage/upload/v2` endpoint, the admin provider config, and the mirror
+> job. The file `firechat-storage-worker.js` is GENERATED from
+> `workers/storage/*` — rebuild with `node tools/build-storage-worker.mjs`,
+> never edit it by hand. Everything below (Supabase v1 routes) still works
+> unchanged through the bundle.
+
 This Worker routes app media through one authenticated server-side path. It reads **non-secret** routing settings live from Firestore `app_config/storage`; saving the Project URL/provider in Admin Settings therefore takes effect on the next request and does not require editing or redeploying Worker source.
 
 Android sends a Firebase ID token to this Worker. The Supabase service-role key is used only by the Worker and must never be entered in the app, Firestore, or a checked-in file.

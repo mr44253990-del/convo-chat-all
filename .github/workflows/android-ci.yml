@@ -33,6 +33,33 @@ jobs:
           deno lint supabase/functions/presence-monitor/
           deno test --allow-env supabase/functions/presence-monitor/
 
+  storage-worker:
+    name: Storage Worker (multi-provider router) tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Rebuild the bundled Worker from workers/storage/*
+        run: node tools/build-storage-worker.mjs
+
+      - name: Fail if the committed bundle is stale
+        run: git diff --exit-code -- firechat-storage-worker.js
+
+      - name: Syntax check + Worker tests
+        run: |
+          set -euo pipefail
+          node --check firechat-storage-worker.js
+          node test-firechat-storage-worker.mjs
+          node test-storage-router.mjs
+
   validate:
     name: Validate source and release compilation
     runs-on: ubuntu-latest
