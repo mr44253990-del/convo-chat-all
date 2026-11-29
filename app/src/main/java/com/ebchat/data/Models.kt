@@ -87,8 +87,28 @@ data class Message(
     val editHistory: List<MessageEditRecord> = emptyList(),
     val reactions: Map<String, String> = emptyMap(),
     /** True when the body lives in the admin-enabled Cloudflare D1 store (RTDB carries text = ""). */
-    val cloudText: Boolean = false
+    val cloudText: Boolean = false,
+    // ---- WhatsApp-style smart features (v7.0.0) ----
+    /** Epoch millis of the latest edit; null when never edited. */
+    val editedAt: Long? = null,
+    /** Latest edited body (mirrors [text] after an edit); null when never edited. */
+    val editedText: String? = null,
+    /** True once the sender deleted this message for everyone (body/media cleared). */
+    val deletedForEveryone: Boolean = false,
+    /** Epoch millis the message was deleted for everyone; null when not deleted. */
+    val deletedAt: Long? = null,
+    /** View-once media: may be opened exactly once, then its content is hidden. */
+    val viewOnce: Boolean = false,
+    /** True once a view-once message has been opened (content must stay hidden after). */
+    val viewOnceOpened: Boolean = false,
+    /** Translation cache: language code ("bn", "en", "ar", "hi") -> translated text. Never overwrites [text]. */
+    val translationCache: Map<String, String> = emptyMap()
 )
+
+/** Chat-list folders (WhatsApp-style tabs). ARCHIVED is kept separate from ALL. */
+enum class ChatFolder {
+    ALL, UNREAD, GROUPS, PERSONAL, ARCHIVED
+}
 
 data class Story(
     val id: String = "",

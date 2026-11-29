@@ -135,6 +135,7 @@ object AppPolls {
     fun create(question: String, options: List<String>, durationMinutes: Long, onDone: (String?) -> Unit) {
         val user = FirebaseAuth.getInstance().currentUser
         if (!AdminAccess.isAdmin(user)) return onDone("Admin only")
+        if (user == null) return onDone("Admin only")
         val clean = options.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (question.isBlank() || clean.size < 2) return onDone("Add a question and at least two options")
         val now = System.currentTimeMillis()

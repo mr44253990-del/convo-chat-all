@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -221,5 +224,119 @@ fun LiquidWaveform(modifier: Modifier = Modifier, bars: Int = 9, lines: Boolean 
             drawLine(Brush.horizontalGradient(listOf(Color.Transparent, LiquidBlue), 0f, start), Offset(0f, cy), Offset(start, cy), 1.4.dp.toPx(), StrokeCap.Round)
             drawLine(Brush.horizontalGradient(listOf(LiquidViolet, Color.Transparent), end, size.width), Offset(end, cy), Offset(size.width, cy), 1.4.dp.toPx(), StrokeCap.Round)
         }
+    }
+}
+
+/**
+ * Convo Glass (v7) — reusable screen chrome.
+ *
+ * Home, chat, settings, profile and admin screens should share these three
+ * pieces instead of each drawing its own background and top bar:
+ * [GlassBackground] for the screen fill, [FrostedTopBar] for the header and
+ * [LiquidBackdrop] for the full-screen composition (background + content).
+ * All three are theme-aware: dark themes get the animated liquid-glass canvas,
+ * light themes get a soft tinted gradient — never a hardcoded black/white fill.
+ */
+
+// ---------------------------------------------------------------------------
+// GlassBackground
+// ---------------------------------------------------------------------------
+
+/**
+ * Theme-aware screen background. Dark: the animated liquid-glass canvas
+ * ([LiquidGlassBackground]). Light: a soft vertical gradient from the theme
+ * background into a faint primary tint. Pass [animated] = false to render a
+ * static gradient (reduced-motion / low-power callers).
+ */
+@Composable
+fun GlassBackground(
+    modifier: Modifier = Modifier,
+    animated: Boolean = true
+) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.5f
+    if (dark) {
+        if (animated) {
+            LiquidGlassBackground(modifier = modifier)
+        } else {
+            Box(
+                modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(scheme.background, scheme.surface, scheme.background)
+                        )
+                    )
+            )
+        }
+    } else {
+        Box(
+            modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            scheme.background,
+                            scheme.surface,
+                            scheme.primary.copy(alpha = 0.06f)
+                        )
+                    )
+                )
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FrostedTopBar
+// ---------------------------------------------------------------------------
+
+/**
+ * Frosted top bar for Home / chat / settings / profile / admin screens: a
+ * translucent theme-surface strip with a hairline bottom border, a title slot
+ * and an optional trailing actions slot. Height follows the 48dp touch-target
+ * rule; the title uses the theme's on-surface colour.
+ */
+@Composable
+fun FrostedTopBar(
+    title: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(scheme.surface.copy(alpha = 0.78f))
+            .border(
+                width = 1.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.6f)
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { title() }
+        actions()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LiquidBackdrop
+// ---------------------------------------------------------------------------
+
+/**
+ * Full-screen backdrop: [GlassBackground] with [content] drawn over it. This
+ * is the standard screen root for Convo Glass screens — one call replaces the
+ * per-screen background code that used to live in Home/chat/settings/profile.
+ */
+@Composable
+fun LiquidBackdrop(
+    modifier: Modifier = Modifier,
+    animated: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        GlassBackground(animated = animated)
+        content()
     }
 }

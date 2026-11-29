@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import com.ebchat.ui.AuthScreen
 import com.ebchat.ui.AssistantScreen
 import com.ebchat.ui.ChatScreen
-import com.ebchat.call.CallScreen
 import com.ebchat.call.CallEngine
 import com.ebchat.call.CallMiniOverlay
 import com.ebchat.call.GroupCallScreen
@@ -807,22 +806,94 @@ class MainActivity : FragmentActivity() {
                         }
 
                         composable("call") {
-                            CallScreen(
-                                callId = callState.callId,
-                                remoteUid = callState.remoteUid,
-                                remoteName = callState.remoteName,
-                                remoteImage = callState.remoteImage,
-                                incoming = false,
-                                video = callState.video,
-                                initiallyAccepted = true,
-                                onEndCall = {
-                                    activeRecipient?.let { viewModel.endCall(it, callState.callId) } ?: CallEngine.end()
+                            // v7 call screen (CallScreenV7): big video/avatar, timer + health dot,
+                            // exactly 6 controls at the bottom. System Back still leaves the call
+                            // running — the mini call card (CallMiniOverlay) offers the way back.
+                            val callHealth by CallEngine.callHealth.collectAsState()
+                            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                            LaunchedEffect(callState.status) {
+                                while (CallEngine.state.value.status == "connected") {
+                                    kotlinx.coroutines.delay(1000L)
+                                    nowMs = System.currentTimeMillis()
+                                }
+                            }
+                            val elapsedSeconds = if (callState.connectedAt > 0L && callState.status == "connected") {
+                                ((nowMs - callState.connectedAt) / 1000L).coerceAtLeast(0L)
+                            } else 0L
+                            val callContext = LocalContext.current
+                            val screenShareLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                                androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+                            ) { result ->
+                                if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+                                    if (!CallEngine.startScreenShare(result.data!!)) {
+                                        android.widget.Toast.makeText(callContext, "Could not start screen sharing", android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            val videoUpgradeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                                androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                            ) { granted -> if (granted) CallEngine.upgradeToVideo() }
+                            com.ebchat.call.CallScreenV7(
+                                state = com.ebchat.call.CallScreenV7State(
+                                    callerName = callState.remoteName,
+                                    callerImage = callState.remoteImage,
+                                    isVideo = callState.video,
+                                    isIncoming = false,
+                                    status = callState.status,
+                                    elapsedSeconds = elapsedSeconds,
+                                    muted = callState.muted,
+                                    cameraOff = callState.cameraOff,
+                                    speakerOn = callState.speaker,
+                                    screenSharing = callState.screenSharing,
+                                    remoteCameraOff = callState.remoteCameraOff
+                                ),
+                                health = callHealth,
+                                callbacks = com.ebchat.call.CallScreenV7Callbacks(
+                                    onMute = { CallEngine.toggleMute() },
+                                    onToggleCamera = { CallEngine.toggleCamera() },
+                                    onToggleSpeaker = { CallEngine.toggleSpeaker() },
+                                    onToggleScreenShare = {
+                                        if (callState.screenSharing) CallEngine.stopScreenShare()
+                                        else {
+                                            val manager = callContext.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                            screenShareLauncher.launch(manager.createScreenCaptureIntent())
+                                        }
+                                    },
+                                    // Audio -> video upgrades (camera permission first). Video -> audio
+                                    // turns the camera off and keeps the audio going (no engine
+                                    // downgrade API exists yet — see docs/CALLS-V7.md).
+                                    onSwitchAudioVideo = {
+                                        if (callState.video) CallEngine.toggleCamera()
+                                        else if (androidx.core.content.ContextCompat.checkSelfPermission(callContext, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) CallEngine.upgradeToVideo()
+                                        else videoUpgradeLauncher.launch(android.Manifest.permission.CAMERA)
+                                    },
+                                    onEnd = {
+                                        activeRecipient?.let { viewModel.endCall(it, callState.callId) } ?: CallEngine.end()
+                                    }
+                                ),
+                                remoteVideo = {
+                                    androidx.compose.ui.viewinterop.AndroidView(
+                                        factory = { ctx -> org.webrtc.SurfaceViewRenderer(ctx).also {
+                                            it.setEnableHardwareScaler(true)
+                                            it.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                                            CallEngine.attachRemoteRenderer(it)
+                                        } },
+                                        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                                        onRelease = CallEngine::detachRenderer
+                                    )
                                 },
-                                // Back keeps the user inside Convo Chat: the call keeps running in the
-                                // floating mini bubble. Home/recents still switches to Picture-in-Picture.
-                                onMinimize = { leaveCallScreen { if (!navController.popBackStack()) navController.navigate("home") { launchSingleTop = true } } },
-                                onClose = { navController.popBackStack() },
-                                onAddParticipant = { showCallParticipantPicker = true }
+                                localVideo = {
+                                    androidx.compose.ui.viewinterop.AndroidView(
+                                        factory = { ctx -> org.webrtc.SurfaceViewRenderer(ctx).also {
+                                            it.setEnableHardwareScaler(true)
+                                            it.setZOrderMediaOverlay(true)
+                                            it.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                            CallEngine.attachLocalRenderer(it)
+                                        } },
+                                        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                                        onRelease = CallEngine::detachRenderer
+                                    )
+                                }
                             )
                         }
 

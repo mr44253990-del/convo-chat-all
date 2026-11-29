@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -21,24 +22,92 @@ data class AudioTrack(
     val artist: String = "",
     val url: String = "",
     val artwork: String = "",
-    /** "audius" | "itunes" | "radio" */
+    /** "audius" | "itunes" | "radio" | "deezer" | "openverse" | "jamendo" | "freesound" | "fma" */
     val source: String = "",
     val durationSec: Int = 0
 )
 
+/** Outcome of querying one provider. `error` is null on success; `skipped` means the
+ * provider was not queried at all (key/client-id not configured by the admin). */
+data class ProviderResult(
+    val source: String,
+    val tracks: List<AudioTrack> = emptyList(),
+    val error: String? = null,
+    val skipped: Boolean = false
+) {
+    val ok: Boolean get() = error == null && !skipped
+}
+
 /**
- * Audio library (v5.3). Three free catalogues, switched on and configured by the admin:
+ * Audio library (v7.0). Free catalogues, in two groups:
+ *
+ * No key needed:
  *  - Audius        — full tracks from independent artists (needs only an app name)
- *  - iTunes Search — 30-second previews of commercial songs (no key)
- *  - Radio Browser — live radio stations from around the world (no key)
+ *  - iTunes Search — 30-second previews of commercial songs
+ *  - Deezer        — 30-second previews of a very large commercial catalogue
+ *  - Radio Browser — live radio stations from around the world
+ *  - Openverse     — openly licensed music and sounds (Freesound, Jamendo, Wikimedia…)
+ *  - Free Music Archive (FMA) — free / Creative Commons tracks, reached through the
+ *    public archive.org mirror of the FMA collection (no key). FMA's own API needs a
+ *    key, so the library never calls it directly.
+ *
+ * Free key / client id, entered by the admin in config only (never hardcoded, never in git):
+ *  - Jamendo   — full indie tracks; needs the free client id from devportal.jamendo.com
+ *  - Freesound — sound effects, loops and clips; needs the free API key from freesound.org
+ *
  * Nothing is uploaded: a post or story only stores the stream address and the track details.
+ * Search behaviour: [searchAll] queries every enabled provider in parallel, merges the
+ * results, dedupes by (title, artist) ignoring case/whitespace, and never lets one
+ * provider's failure fail the whole search — see [searchAllDetailed] for per-provider
+ * errors. Results are cached in memory per (sources, query) for 5 minutes.
  */
 object AudioLibraryApi {
     private val http by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build() }
     private val radioHosts = listOf("https://de1.api.radio-browser.info", "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info")
 
+    /** All provider ids the library knows about. */
+    val allSources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma", "jamendo", "freesound")
+
+    /** Providers that work with no key at all. */
+    val noKeySources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma")
+
+    /** Providers that need a free key / client id from the admin config before they answer. */
+    val keyedSources: List<String> = listOf("jamendo", "freesound")
+
+    fun providerLabel(source: String): String = when (source) {
+        "audius" -> "Audius"; "itunes" -> "iTunes"; "deezer" -> "Deezer"; "radio" -> "Radio Browser"
+        "openverse" -> "Openverse"; "fma" -> "Free Music Archive"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"
+        else -> source.replaceFirstChar { it.uppercase() }
+    }
+
+    /** True when [source] needs a free key/client id configured before it can answer. */
+    fun isKeyedProvider(source: String): Boolean = source in keyedSources
+
+    // ---- In-memory cache: (sorted sources + normalised query) -> (fetchedAtMillis, tracks) ----
+    // 5-minute TTL; capped at 20 entries (oldest evicted first). In-memory only, so nothing
+    // stale survives an app restart and no search history is ever written to disk by this cache.
+    private const val CACHE_TTL_MS = 5 * 60 * 1000L
+    private const val CACHE_MAX_ENTRIES = 20
+    private val cache = object : LinkedHashMap<String, Pair<Long, List<AudioTrack>>>(CACHE_MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<AudioTrack>>>): Boolean = size > CACHE_MAX_ENTRIES
+    }
+    private fun cacheKey(sources: List<String>, query: String): String =
+        sources.sorted().joinToString(",") + "|" + query.trim().lowercase()
+
+    private fun cached(sources: List<String>, query: String): List<AudioTrack>? = synchronized(cache) {
+        val entry = cache[cacheKey(sources, query)] ?: return null
+        if (System.currentTimeMillis() - entry.first > CACHE_TTL_MS) { cache.remove(cacheKey(sources, query)); null } else entry.second
+    }
+
+    private fun storeInCache(sources: List<String>, query: String, tracks: List<AudioTrack>) = synchronized(cache) {
+        cache[cacheKey(sources, query)] = System.currentTimeMillis() to tracks
+    }
+
+    /** For tests / manual refresh: drop every cached search result. */
+    fun clearCache() = synchronized(cache) { cache.clear() }
+
     private fun get(url: String): String? = runCatching {
-        http.newCall(Request.Builder().url(url).header("User-Agent", "ConvoChat/5.3 (Android)").header("Accept", "application/json").build()).execute().use { response ->
+        http.newCall(Request.Builder().url(url).header("User-Agent", "ConvoChat/7.0 (Android)").header("Accept", "application/json").build()).execute().use { response ->
             if (response.isSuccessful) response.body?.string() else null
         }
     }.getOrNull()
@@ -52,19 +121,51 @@ object AudioLibraryApi {
             "radio" -> radio(query.trim())
             "deezer" -> deezer(query.trim())
             "openverse" -> openverse(query.trim())
+            "fma" -> fma(query.trim())
             "jamendo" -> jamendo(query.trim(), config)
             "freesound" -> freesound(query.trim(), config)
             else -> emptyList()
         }
     }
 
-    /** Every enabled catalogue at once, interleaved so each service gets its share of the list. */
-    suspend fun searchAll(sources: List<String>, query: String, config: FlagshipConfig): List<AudioTrack> = kotlinx.coroutines.coroutineScope {
-        val lists = sources.map { s -> async { runCatching { search(s, query, config) }.getOrDefault(emptyList()).take(12) } }.map { it.await() }
+    /**
+     * Query every provider in [sources] in parallel and return one result per provider.
+     * A provider that throws, times out or returns nothing usable reports its error in
+     * [ProviderResult.error] instead of failing the whole search; a keyed provider with
+     * no key configured reports [ProviderResult.skipped] = true. Callers that only need
+     * tracks should use [searchAll].
+     */
+    suspend fun searchAllDetailed(sources: List<String>, query: String, config: FlagshipConfig): List<ProviderResult> = coroutineScope {
+        sources.distinct().map { source ->
+            async {
+                when {
+                    source == "jamendo" && config.audioJamendoClientId.isBlank() ->
+                        ProviderResult(source, skipped = true, error = "Jamendo client id not configured")
+                    source == "freesound" && config.audioFreesoundKey.isBlank() ->
+                        ProviderResult(source, skipped = true, error = "Freesound API key not configured")
+                    else -> runCatching { ProviderResult(source, tracks = search(source, query, config).take(12)) }
+                        .getOrElse { ProviderResult(source, error = it.message?.take(120) ?: "Request failed") }
+                }
+            }
+        }.map { it.await() }
+    }
+
+    /**
+     * Every enabled catalogue at once: all providers in parallel, merged, deduped by
+     * (title, artist) ignoring case and surrounding whitespace, interleaved so each
+     * service gets its share of the list. One provider failing never empties the result
+     * — its tracks are simply missing. Results are cached in memory for 5 minutes.
+     */
+    suspend fun searchAll(sources: List<String>, query: String, config: FlagshipConfig): List<AudioTrack> {
+        cached(sources, query)?.let { return it }
+        val perProvider = searchAllDetailed(sources, query, config)
+        val lists = perProvider.map { it.tracks }
         val out = ArrayList<AudioTrack>()
         val longest = lists.maxOfOrNull { it.size } ?: 0
         for (i in 0 until longest) lists.forEach { list -> list.getOrNull(i)?.let(out::add) }
-        out.distinctBy { it.id }
+        val deduped = out.distinctBy { it.title.trim().lowercase() to it.artist.trim().lowercase() }
+        storeInCache(sources, query, deduped)
+        return deduped
     }
 
     /** Deezer: 30-second previews of a very large commercial catalogue (no key). */
@@ -92,6 +193,51 @@ object AudioLibraryApi {
                 durationSec = (t.optLong("duration") / 1000L).toInt()
             )
         }.filter { it.url.startsWith("https://") && it.title.isNotBlank() }
+    }
+
+    /**
+     * Free Music Archive, no key: the FMA collection mirrored on archive.org.
+     * Step 1 — archive.org advanced search over collection:freemusicarchive (title/creator).
+     * Step 2 — metadata for the first few identifiers, in parallel, to find a playable
+     * MP3 file (stream URL: https://archive.org/download/<id>/<file>). Returns empty
+     * when archive.org is unreachable or no MP3 is listed — never throws.
+     */
+    private suspend fun fma(query: String): List<AudioTrack> = withContext(Dispatchers.IO) {
+        val q = query.ifBlank { "music" }
+        val searchUrl = "https://archive.org/advancedsearch.php?q=" +
+            enc("collection:(freemusicarchive) AND (title:($q) OR creator:($q))") +
+            "&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&page=1&output=json"
+        val docs = get(searchUrl)?.let { runCatching { JSONObject(it).optJSONObject("response")?.optJSONArray("docs") }.getOrNull() }
+            ?: return@withContext emptyList()
+        val ids = List(docs.length()) { i -> docs.getJSONObject(i).optString("identifier") }.filter { it.isNotBlank() }
+        if (ids.isEmpty()) return@withContext emptyList()
+        coroutineScope {
+            ids.map { id ->
+                async(Dispatchers.IO) {
+                    val meta = get("https://archive.org/metadata/${enc(id)}") ?: return@async null
+                    val root = runCatching { JSONObject(meta) }.getOrNull() ?: return@async null
+                    val metadata = root.optJSONObject("metadata")
+                    val files = root.optJSONArray("files") ?: return@async null
+                    var mp3: String? = null
+                    for (j in 0 until files.length()) {
+                        val f = files.getJSONObject(j)
+                        val name = f.optString("name")
+                        if (name.endsWith(".mp3", ignoreCase = true) && (f.optString("format").contains("MP3", ignoreCase = true) || mp3 == null)) {
+                            if (mp3 == null) mp3 = name
+                            if (f.optString("format").contains("MP3", ignoreCase = true)) { mp3 = name; break }
+                        }
+                    }
+                    val file = mp3 ?: return@async null
+                    val title = metadata?.optString("title").orEmpty().ifBlank { id }
+                    AudioTrack(
+                        id = "fma_$id", title = title, artist = metadata?.optString("creator").orEmpty(),
+                        url = "https://archive.org/download/${enc(id)}/${enc(file)}",
+                        artwork = "", source = "fma", durationSec = 0 // archive.org metadata has no single duration field here
+                    )
+                }
+            }.mapNotNull { runCatching { it.await() }.getOrNull() }
+                .filter { it.url.startsWith("https://") && it.title.isNotBlank() }
+        }
     }
 
     /** Freesound: sound effects, loops and music clips. Needs the free API key the admin enters. */
@@ -180,7 +326,7 @@ object AudioLibraryApi {
     suspend fun test(config: FlagshipConfig): Map<String, Int> = withContext(Dispatchers.IO) {
         buildMap {
             put("Audius", audius("love", config).size); put("iTunes", itunes("love", config).size); put("Radio Browser", radio("bbc").size)
-            put("Deezer", deezer("love").size); put("Openverse", openverse("piano").size)
+            put("Deezer", deezer("love").size); put("Openverse", openverse("piano").size); put("Free Music Archive", fma("piano").size)
             if (config.audioJamendoClientId.isNotBlank()) put("Jamendo", jamendo("love", config).size)
             if (config.audioFreesoundKey.isNotBlank()) put("Freesound", freesound("piano", config).size)
         }

@@ -51,6 +51,8 @@ data class OnboardingPage(
     val colors: List<Color>
 )
 
+// v7 (Convo Glass): 3 pages only — Chat, Calls, Privacy. Skip is always
+// visible, including on the last page, so nobody is forced through onboarding.
 private val ONBOARDING_PAGES = listOf(
     OnboardingPage(
         Icons.Default.Forum, listOf(Icons.Default.Bolt, Icons.Default.Mic, Icons.Default.Favorite, Icons.Default.Done),
@@ -67,25 +69,11 @@ private val ONBOARDING_PAGES = listOf(
         listOf(Color(0xFF00C389), Color(0xFF00A3FF))
     ),
     OnboardingPage(
-        Icons.Default.AutoStories, listOf(Icons.Default.Movie, Icons.Default.Favorite, Icons.Default.Poll, Icons.Default.Brush),
-        "Your story, your creativity",
-        "Stories, posts, reels and polls with reactions and comments. Share moments with friends in style.",
-        listOf("Stories", "Reels", "Polls"),
-        listOf(Color(0xFFFF5F8F), Color(0xFFFFA24C))
-    ),
-    OnboardingPage(
         Icons.Default.Shield, listOf(Icons.Default.Lock, Icons.Default.Key, Icons.Default.NotificationsActive, Icons.Default.VisibilityOff),
         "Security stays in your control",
         "Two-step verification, backup codes, new-device alerts, app lock and screenshot-protected chats.",
         listOf("2-step login", "Device alerts", "Privacy"),
         listOf(Color(0xFF7B5CFF), Color(0xFFE14BFF))
-    ),
-    OnboardingPage(
-        Icons.Default.AutoAwesome, listOf(Icons.Default.SmartToy, Icons.Default.Star, Icons.Default.Palette, Icons.Default.WorkspacePremium),
-        "Welcome to Convo Chat",
-        "Smart AI help, beautiful themes and a friendly community. Let's set up your account in seconds.",
-        listOf("AI assistant", "Themes", "Premium"),
-        listOf(Color(0xFFFFB300), Color(0xFFFF5F6D))
     )
 )
 
@@ -122,7 +110,8 @@ fun OnboardingScreen(onFinished: () -> Unit) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Convo Chat", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                if (pagerState.currentPage < ONBOARDING_PAGES.lastIndex) TextButton(onClick = finish, modifier = Modifier.testTag("onboarding_skip")) {
+                // Skip is always visible (v7) — even on the last page.
+                TextButton(onClick = finish, modifier = Modifier.testTag("onboarding_skip")) {
                     Text(tr("Skip"), color = Color.White.copy(alpha = .8f))
                 }
             }

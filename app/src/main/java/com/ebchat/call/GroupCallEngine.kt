@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Small-group WebRTC mesh engine. It deliberately uses the existing RTDB and TURN
  * gateway, so no new client secret or Worker binding is required. Mesh is capped
- * at six participants to support compact group calls while keeping mobile CPU/bandwidth bounded.
+ * at eight participants to support compact group calls while keeping mobile CPU/bandwidth bounded.
  */
 data class GroupCallParticipant(
     val uid: String,
@@ -66,8 +66,11 @@ data class GroupCallState(
 
 object GroupCallEngine {
     private const val TAG = "GROUP_CALL"
-    private const val MAX_PARTICIPANTS = 8
-    /** Everyone in the group may join; only [MAX_PARTICIPANTS] can be connected at once (mesh). */
+    /** Mesh limit: at most 8 people can be connected in one group call at once. */
+    const val MAX_GROUP_CALL_PARTICIPANTS = 8
+    /** Shown when someone tries to join a full group call (English + Bengali). */
+    const val GROUP_CALL_FULL_MESSAGE = "This group call is full — up to 8 people can join at once (এই গ্রুপ কলে সর্বোচ্চ ৮ জন যোগ দিতে পারে)"
+    /** Everyone in the group may join; only [MAX_GROUP_CALL_PARTICIPANTS] can be connected at once (mesh). */
     private const val MAX_ROOM_MEMBERS = 60
     private const val DEFAULT_WORKER = "https://convo-chat-companion.mr4425390.workers.dev"
     /** TURN credentials follow the admin's "calls" worker routing; primary/default otherwise. */
@@ -76,6 +79,120 @@ object GroupCallEngine {
     private val _state = MutableStateFlow(GroupCallState())
     val state: StateFlow<GroupCallState> = _state
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // ---- v7 fast-connect: TURN pre-fetch, ICE pre-gather, signalling retry ----
+    /** TURN credentials are cached for 1 h and refreshed once they are 45 min old. */
+    private const val ICE_CACHE_TTL_MS = 60 * 60 * 1000L
+    private const val ICE_CACHE_REFRESH_MS = 45 * 60 * 1000L
+    /** Signalling (offer/answer/candidate, room open) writes: 3 attempts, backoff 1 s / 2 s / 4 s. */
+    private const val SIGNALLING_MAX_ATTEMPTS = 3
+    private const val SIGNALLING_RETRY_BASE_DELAY_MS = 1_000L
+    private const val PRE_GATHER_TIMEOUT_MS = 5_000L
+
+    @Volatile private var cachedIceServers: List<PeerConnection.IceServer>? = null
+    @Volatile private var iceServersFetchedAt = 0L
+    private var icePreGatheredAt = 0L
+    private var iceProbe: PeerConnection? = null
+    private var iceProbeCloseRunnable: Runnable? = null
+
+    /**
+     * Pre-fetch TURN credentials — call at app start and/or when a group chat opens,
+     * so joining a group call connects from the 1 h cache instead of waiting on the
+     * TURN gateway. Safe to call repeatedly; a fresh cache answers without a network call.
+     */
+    fun prefetchTurnCredentials() {
+        fetchIceServers { _, _ -> }
+    }
+
+    /**
+     * Warms the WebRTC stack before the user taps to join: factory init + TURN
+     * pre-fetch + one throwaway PeerConnection that gathers ICE candidates (STUN
+     * binding + TURN allocation path) so the real call's gathering starts warm. ICE
+     * candidates are per-PeerConnection and cannot be reused — this only warms the
+     * stack and the network path, it does not transfer candidates to the real call.
+     */
+    fun warmUp(app: Context) {
+        if (!initialize(app)) return
+        prefetchTurnCredentials()
+        preGatherIceCandidates(app)
+    }
+
+    /** See [warmUp]: pre-gathers ICE candidates on a throwaway PeerConnection. */
+    fun preGatherIceCandidates(app: Context) {
+        if (!initialize(app)) return
+        if (System.currentTimeMillis() - icePreGatheredAt < ICE_CACHE_REFRESH_MS) return
+        if (iceProbe != null) return
+        val servers = cachedIceServers ?: fallbackIceServers()
+        runCatching {
+            val config = PeerConnection.RTCConfiguration(servers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            }
+            val probe = factory?.createPeerConnection(config, object : PeerConnection.Observer {
+                override fun onIceCandidate(candidate: IceCandidate) {}
+                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {}
+                override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+                override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+                    if (state == PeerConnection.IceGatheringState.COMPLETE) closeIceProbe()
+                }
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+                override fun onAddStream(stream: MediaStream?) {}
+                override fun onRemoveStream(stream: MediaStream?) {}
+                override fun onDataChannel(channel: DataChannel?) {}
+                override fun onRenegotiationNeeded() {}
+                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
+            }) ?: return
+            iceProbe = probe
+            probe.createOffer(object : SimpleSdpObserver() {
+                override fun onCreateSuccess(sdp: SessionDescription) {
+                    probe.setLocalDescription(SimpleSdpObserver(), sdp)
+                }
+            }, MediaConstraints())
+            iceProbeCloseRunnable = Runnable { closeIceProbe() }
+            mainHandler.postDelayed(iceProbeCloseRunnable!!, PRE_GATHER_TIMEOUT_MS)
+        }.onFailure { Log.w(TAG, "ICE pre-gather failed", it); closeIceProbe() }
+    }
+
+    private fun closeIceProbe() {
+        iceProbeCloseRunnable?.let(mainHandler::removeCallbacks)
+        iceProbeCloseRunnable = null
+        iceProbe?.let { probe -> runCatching { probe.close(); probe.dispose() } }
+        iceProbe = null
+        icePreGatheredAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Opens (createRoom) or reads (join) the room node with retry: 3 attempts,
+     * backoff 1 s / 2 s / 4 s. [onOpened] receives the room snapshot when joining,
+     * null when creating.
+     */
+    private fun openRoomWithRetry(
+        ref: DatabaseReference,
+        roomData: Map<String, Any?>,
+        createRoom: Boolean,
+        onOpened: (DataSnapshot?) -> Unit,
+        onFailed: (String) -> Unit,
+        attempt: Int = 1,
+        delayMs: Long = SIGNALLING_RETRY_BASE_DELAY_MS
+    ) {
+        fun retryOrFail(error: Throwable) {
+            if (attempt < SIGNALLING_MAX_ATTEMPTS) {
+                mainHandler.postDelayed(
+                    { openRoomWithRetry(ref, roomData, createRoom, onOpened, onFailed, attempt + 1, delayMs * 2) },
+                    delayMs
+                )
+            } else onFailed(error.localizedMessage ?: "Could not open group call")
+        }
+        if (createRoom) {
+            ref.setValue(roomData)
+                .addOnSuccessListener { onOpened(null) }
+                .addOnFailureListener(::retryOrFail)
+        } else {
+            ref.get()
+                .addOnSuccessListener { snapshot -> onOpened(snapshot) }
+                .addOnFailureListener(::retryOrFail)
+        }
+    }
 
     private data class PeerSlot(
         val uid: String,
@@ -204,18 +321,17 @@ object GroupCallEngine {
                 "createdAt" to System.currentTimeMillis(),
                 "expiresAt" to System.currentTimeMillis() + 60 * 60 * 1000L
             )
-            val write = if (createRoom) ref.setValue(roomData) else ref.get()
-            write.addOnSuccessListener { result ->
+            openRoomWithRetry(ref, roomData, createRoom, onOpened = { result ->
                 if (!createRoom) {
                     val room = result as? DataSnapshot
                     hostId = room?.child("hostId")?.getValue(String::class.java).orEmpty()
                     _state.value = _state.value.copy(hostId = hostId)
                     if (room?.child("status")?.getValue(String::class.java) == "ended") {
                         clearGroupPointer(groupId, roomId)
-                        fail("This call has already ended"); onReady(false); return@addOnSuccessListener
+                        fail("This call has already ended"); onReady(false); return@onOpened
                     }
                     val live = room?.child("participants")?.children?.count { it.child("removed").getValue(Boolean::class.java) != true && it.key != myUid } ?: 0
-                    if (live >= MAX_PARTICIPANTS) { fail("This call is full ($MAX_PARTICIPANTS people)"); onReady(false); return@addOnSuccessListener }
+                    if (live >= MAX_GROUP_CALL_PARTICIPANTS) { fail(GROUP_CALL_FULL_MESSAGE); onReady(false); return@onOpened }
                 } else publishGroupPointer(groupId, roomId, displayName, video)
                 ref.child("participants").child(myUid).setValue(me).addOnSuccessListener {
                     if (!createRoom && memberIds.isNotEmpty()) {
@@ -233,7 +349,7 @@ object GroupCallEngine {
                     ref.child("participants").child(myUid).onDisconnect().removeValue()
                     ref.child("lastActiveAt").setValue(ServerValue.TIMESTAMP)
                 }.addOnFailureListener { fail(it.localizedMessage ?: "Could not join group call"); onReady(false) }
-            }.addOnFailureListener { fail(it.localizedMessage ?: "Could not open group call"); onReady(false) }
+            }, onFailed = { fail(it); onReady(false) })
         }
     }
 
@@ -509,8 +625,14 @@ object GroupCallEngine {
         }
     }
 
-    private fun sendSignal(targetUid: String, values: Map<String, Any?>) {
-        roomRef?.child("signals")?.child(targetUid)?.push()?.setValue(values)
+    /** Signalling write with retry: 3 attempts, backoff 1 s / 2 s / 4 s. */
+    private fun sendSignal(targetUid: String, values: Map<String, Any?>, attempt: Int = 1, delayMs: Long = SIGNALLING_RETRY_BASE_DELAY_MS) {
+        val ref = roomRef?.child("signals")?.child(targetUid)?.push() ?: return
+        ref.setValue(values).addOnFailureListener {
+            if (attempt < SIGNALLING_MAX_ATTEMPTS) {
+                mainHandler.postDelayed({ sendSignal(targetUid, values, attempt + 1, delayMs * 2) }, delayMs)
+            } else Log.w(TAG, "Signal to $targetUid failed after $SIGNALLING_MAX_ATTEMPTS attempts")
+        }
     }
 
     private fun flushPendingCandidates(uid: String, peer: PeerConnection) {
@@ -1071,11 +1193,30 @@ object GroupCallEngine {
     )
 
     /**
-     * Loads TURN credentials. v5.5: this can no longer fail a call or crash the app — a network
-     * error, an HTTP error or an unreadable answer (which used to throw on a background thread)
-     * now falls back to public STUN servers, so answering always continues.
+     * Loads TURN credentials, from the 1 h cache when fresh. Under 45 min old the cache
+     * is used as-is (fast connect); 45–60 min old it is used *and* refreshed in the
+     * background; older than 1 h (or empty) it is fetched from the gateway. Only real
+     * TURN answers are cached — the public-STUN fallback is static and never cached.
+     * v5.5: this can no longer fail a call or crash the app — a network error, an HTTP
+     * error or an unreadable answer now falls back to public STUN servers, so answering
+     * always continues.
      */
     private fun fetchIceServers(callback: (List<PeerConnection.IceServer>, String?) -> Unit) {
+        val now = System.currentTimeMillis()
+        val cached = cachedIceServers
+        if (cached != null) {
+            val age = now - iceServersFetchedAt
+            if (age < ICE_CACHE_REFRESH_MS) return callback(cached, null)
+            if (age < ICE_CACHE_TTL_MS) {
+                callback(cached, null)
+                fetchIceServersFromNetwork { _, _ -> }
+                return
+            }
+        }
+        fetchIceServersFromNetwork(callback)
+    }
+
+    private fun fetchIceServersFromNetwork(callback: (List<PeerConnection.IceServer>, String?) -> Unit) {
         val user = FirebaseAuth.getInstance().currentUser ?: return callback(emptyList(), "Please sign in again")
         var delivered = false
         fun deliver(servers: List<PeerConnection.IceServer>) { mainHandler.post { if (!delivered) { delivered = true; callback(servers, null) } } }
@@ -1106,6 +1247,10 @@ object GroupCallEngine {
                                 list
                             }
                         }.onFailure { Log.w("GROUP_CALL", "TURN answer unusable, using STUN: ${it.message}") }.getOrDefault(mutableListOf())
+                        if (servers.isNotEmpty()) {
+                            cachedIceServers = servers
+                            iceServersFetchedAt = System.currentTimeMillis()
+                        }
                         deliver(servers.ifEmpty { fallbackIceServers() } + if (servers.isNotEmpty()) fallbackIceServers() else emptyList())
                     }
                 })

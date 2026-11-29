@@ -1,10 +1,10 @@
 package com.ebchat.security
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import com.ebchat.data.AppDatabase
@@ -29,16 +29,40 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Encrypted, text-only offline backup.
+ * Encrypted, text-only offline backup (v7).
  *
- * Exactly one encrypted backup file is kept in Documents/Convo Chat Backups and overwritten in place.
- * A private-file reader remains only as a one-time migration path for older app versions; it is
- * removed after the public backup has been written successfully. Media payloads are not included.
+ * SINGLE-FILE RULE: exactly one backup file ever exists, named [BACKUP_FILE_NAME].
+ * It lives in ONE place — the user-chosen SAF folder when one is set, otherwise the
+ * app-specific backup directory ([backupDir]). Every backup atomically overwrites
+ * that same file (write to a temp file in the same directory + rename); restore
+ * reads that same file. No timestamped, suffixed or per-account copies are ever
+ * created. Files left behind by v6 (`convo-text-backup-<uid>*.cbackup`, including
+ * `…(1)`/`…(2)` copies, the app-private copy and Documents/MediaStore copies)
+ * are legacy files: [cleanupLegacyBackups] migrates the newest valid one into the
+ * single file and deletes the rest. Media payloads are not included in the backup.
+ *
+ * FORMAT: unchanged from v6 and backward compatible on read. The file is a JSON
+ * envelope (`magic` / `salt` / `iv` / `ciphertext`, AES-GCM, PBKDF2 key from the
+ * account uid) around the same inner JSON (`magic = CONVO_TEXT_BACKUP_V1`).
+ * v6 backups decrypt and restore exactly as before; v7 only writes the new
+ * single file name/location.
  */
 object TextBackupManager {
     private const val MAGIC = "CONVO_TEXT_BACKUP_V1"
+
+    /** The one and only backup file name. Never timestamp it, never suffix it. */
+    const val BACKUP_FILE_NAME = "convo-chat-backup-v7.json"
+
+    /** Temp file used for the atomic write; same directory as the backup file. */
+    private const val TEMP_FILE_NAME = "convo-chat-backup-v7.json.tmp"
+
+    /** App-specific backup directory name (under getExternalFilesDir(), else filesDir). */
+    private const val BACKUP_DIR_NAME = "backups"
+
+    // Legacy (v6) file naming, kept only to find and clean up old backups.
     private const val FILE_PREFIX = "convo-text-backup-"
     private const val FILE_SUFFIX = ".cbackup"
+
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
@@ -46,6 +70,274 @@ object TextBackupManager {
     private const val IV_BYTES = 12
 
     data class Result(val restored: Boolean, val itemCount: Int = 0, val reason: String = "")
+
+    /**
+     * Health of the single backup file, from parsing its header only.
+     * [verifyBackup] fills this in without touching the local chat database.
+     */
+    data class BackupHealth(
+        val lastBackupAt: Long,
+        val sizeBytes: Long,
+        val messageCount: Int,
+        val isValid: Boolean,
+        val reason: String = ""
+    )
+
+    /** One entry describing the single backup file. [listBackupFiles] returns at most one. */
+    data class BackupFileInfo(
+        val name: String,
+        val location: String,
+        val sizeBytes: Long,
+        val lastModified: Long
+    )
+
+    /** Outcome of [cleanupLegacyBackups]. */
+    data class LegacyCleanupResult(
+        val removed: Int,
+        val migrated: Boolean,
+        val migratedBytes: Long = 0L
+    )
+
+    // ---- Single-file location -----------------------------------------------------------
+
+    /** App-specific backup directory. Created on demand; never holds more than one backup. */
+    fun backupDir(context: Context): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, BACKUP_DIR_NAME).apply { mkdirs() }
+
+    /** The single backup file in the app-specific backup directory. */
+    fun backupFile(context: Context): File = File(backupDir(context), BACKUP_FILE_NAME)
+
+    /** Where the single backup file lives, for the Settings screen. */
+    fun publicLocation(context: Context, uid: String): String {
+        @Suppress("UNUSED_PARAMETER")
+        uid
+        val tree = folderUri(context)
+        return if (tree != null) {
+            val label = runCatching { DocumentsContract.getTreeDocumentId(tree).substringAfter(':').ifBlank { "Selected folder" } }.getOrDefault("Selected folder")
+            "$label/$BACKUP_FILE_NAME"
+        } else {
+            "App storage/Backups/$BACKUP_FILE_NAME"
+        }
+    }
+
+    /**
+     * The single backup file, wherever it currently lives (SAF folder when set,
+     * otherwise the app-specific backup directory). At most one entry — this is
+     * the invariant the whole v7 backup feature rests on. Legacy v6 files are
+     * NOT listed here; see [cleanupLegacyBackups].
+     */
+    fun listBackupFiles(context: Context, uid: String): List<BackupFileInfo> {
+        @Suppress("UNUSED_PARAMETER")
+        uid
+        folderUri(context)?.let { tree ->
+            // SAF folder set: the single file lives there; a local file from
+            // before the folder was chosen is legacy, not the backup file.
+            return treeSingleInfo(context, tree)?.let { listOf(it) } ?: emptyList()
+        }
+        val file = File(backupDir(context), BACKUP_FILE_NAME)
+        if (file.exists() && file.length() > 0) {
+            return listOf(
+                BackupFileInfo(
+                    name = BACKUP_FILE_NAME,
+                    location = "App storage/Backups/$BACKUP_FILE_NAME",
+                    sizeBytes = file.length(),
+                    lastModified = file.lastModified()
+                )
+            )
+        }
+        return emptyList()
+    }
+
+    /**
+     * Parses the single backup file's header (envelope + inner magic/uid/counts)
+     * WITHOUT restoring anything into the database. Returns [BackupHealth] with
+     * isValid = false (and a reason) when there is no file or it cannot be read.
+     */
+    fun verifyBackup(context: Context, uid: String): BackupHealth {
+        val prefsLastAt = prefs(context).getLong("last_backup_at", 0L)
+        val prefsMessages = prefs(context).getInt("last_backup_messages", 0)
+        val bytes = readSingleFileBytes(context) ?: return BackupHealth(
+            lastBackupAt = prefsLastAt,
+            sizeBytes = 0L,
+            messageCount = prefsMessages,
+            isValid = false,
+            reason = "No backup file yet"
+        )
+        return runCatching {
+            val root = JSONObject(String(decrypt(bytes, uid), StandardCharsets.UTF_8))
+            require(root.optString("magic") == MAGIC) { "invalid backup" }
+            require(root.optString("uid") == uid) { "backup does not belong to this account" }
+            val messages = (root.optJSONArray("messages")?.length() ?: 0) +
+                (root.optJSONArray("groupMessages")?.length() ?: 0)
+            BackupHealth(
+                lastBackupAt = root.optLong("updatedAt").takeIf { it > 0 }
+                    ?: root.optLong("createdAt").takeIf { it > 0 } ?: prefsLastAt,
+                sizeBytes = bytes.size.toLong(),
+                messageCount = messages,
+                isValid = true
+            )
+        }.getOrElse {
+            BackupHealth(
+                lastBackupAt = prefsLastAt,
+                sizeBytes = bytes.size.toLong(),
+                messageCount = prefsMessages,
+                isValid = false,
+                reason = it.message ?: "backup is not readable"
+            )
+        }
+    }
+
+    /**
+     * Deletes v6/legacy backup files (timestamped or duplicate `convo-text-backup-*`
+     * copies in the SAF folder, Documents/MediaStore, the app-private directory and
+     * stray files in the app-specific backup directory).
+     *
+     * - When the single v7 file already exists and is valid, legacy files are
+     *   simply deleted (their content is already in the single file).
+     * - When it does not, the NEWEST valid legacy file is migrated into the
+     *   single file first, then every legacy file is deleted.
+     * - When no legacy file is valid, all but the newest legacy file are deleted
+     *   so the newest is kept for manual recovery.
+     *
+     * Never deletes the single file itself, and never deletes anything before a
+     * migration write has succeeded.
+     */
+    fun cleanupLegacyBackups(context: Context, uid: String): LegacyCleanupResult {
+        val candidates = collectLegacyCandidates(context, uid)
+        if (candidates.isEmpty()) {
+            // Still drop a stale atomic-write temp file left by an interrupted backup.
+            val tmp = File(backupDir(context), TEMP_FILE_NAME)
+            val staleTmp = tmp.exists() && System.currentTimeMillis() - tmp.lastModified() > 3_600_000L
+            if (staleTmp && tmp.delete()) return LegacyCleanupResult(removed = 1, migrated = false)
+            return LegacyCleanupResult(removed = 0, migrated = false)
+        }
+        val singleValid = runCatching {
+            readSingleFileBytes(context)?.let { bytes ->
+                val root = JSONObject(String(decrypt(bytes, uid), StandardCharsets.UTF_8))
+                root.optString("magic") == MAGIC && root.optString("uid") == uid
+            } ?: false
+        }.getOrDefault(false)
+
+        var migrated = false
+        var migratedBytes = 0L
+        if (!singleValid) {
+            // Newest first; migrate the first one that decrypts and belongs to this account.
+            val newestValid = candidates.sortedByDescending { it.lastModified }
+                .firstNotNullOfOrNull { candidate ->
+                    candidate.read()?.takeIf { bytes -> isValidBackupBytes(bytes, uid) }
+                }
+            if (newestValid != null) {
+                if (writeSingleFile(context, uid, newestValid)) {
+                    migrated = true
+                    migratedBytes = newestValid.size.toLong()
+                } else {
+                    // Migration failed: keep the newest legacy file, delete only the rest.
+                    val newest = candidates.maxByOrNull { it.lastModified }
+                    var removed = 0
+                    candidates.filter { it !== newest }.forEach { if (it.delete()) removed++ }
+                    return LegacyCleanupResult(removed = removed, migrated = false)
+                }
+            } else {
+                // Nothing readable: keep the newest legacy file, delete only the rest.
+                val newest = candidates.maxByOrNull { it.lastModified }
+                var removed = 0
+                candidates.filter { it !== newest }.forEach { if (it.delete()) removed++ }
+                return LegacyCleanupResult(removed = removed, migrated = false)
+            }
+        }
+        var removed = 0
+        candidates.forEach { if (it.delete()) removed++ }
+        val tmp = File(backupDir(context), TEMP_FILE_NAME)
+        if (tmp.exists() && System.currentTimeMillis() - tmp.lastModified() > 3_600_000L && tmp.delete()) removed++
+        return LegacyCleanupResult(removed = removed, migrated = migrated, migratedBytes = migratedBytes)
+    }
+
+    /** Best-effort deletion of every legacy copy after a successful single-file write. */
+    private fun deleteLegacyCopies(context: Context, uid: String) {
+        collectLegacyCandidates(context, uid).forEach { runCatching { it.delete() } }
+    }
+
+    /** One legacy backup file, wherever v6 left it, with how to read/delete it. */
+    private class LegacyCandidate(
+        val lastModified: Long,
+        val read: () -> ByteArray?,
+        val delete: () -> Boolean
+    )
+
+    private fun collectLegacyCandidates(context: Context, uid: String): List<LegacyCandidate> {
+        val out = mutableListOf<LegacyCandidate>()
+        // 1. App-private copy from older versions.
+        legacyPrivateFile(context, uid).takeIf { it.exists() && it.length() > 0 }?.let { file ->
+            out += LegacyCandidate(
+                lastModified = file.lastModified(),
+                read = { runCatching { file.readBytes() }.getOrNull() },
+                delete = {
+                    val deleted = runCatching { file.delete() }.getOrDefault(false)
+                    runCatching { file.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete() }
+                    deleted
+                }
+            )
+        }
+        // 2. SAF folder: v6-named files (the v7-named file there IS the single file).
+        folderUri(context)?.let { tree ->
+            treeLegacyFiles(context, tree, uid).forEach { (uri, _, modified) ->
+                out += LegacyCandidate(
+                    lastModified = modified,
+                    read = { runCatching { context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes) }.getOrNull()?.takeIf { it.isNotEmpty() } },
+                    delete = { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false) }
+                )
+            }
+        }
+        // 3. Documents / MediaStore copies (Android 10+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            queryPublic(context, uid).forEach { (uri, _, modified) ->
+                out += LegacyCandidate(
+                    lastModified = modified,
+                    read = { runCatching { context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes) }.getOrNull()?.takeIf { it.isNotEmpty() } },
+                    delete = { runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false) }
+                )
+            }
+        } else {
+            // 3b. Pre-Android 10 public Documents directory.
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), PUBLIC_DIR)
+            dir.listFiles { file -> file.name.startsWith("$FILE_PREFIX$uid") && file.name.endsWith(FILE_SUFFIX) }
+                ?.forEach { file ->
+                    out += LegacyCandidate(
+                        lastModified = file.lastModified(),
+                        read = { runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } },
+                        delete = { runCatching { file.delete() }.getOrDefault(false) }
+                    )
+                }
+        }
+        // 4. Stray files in the app-specific backup directory (old names, timestamped
+        // variants). The single file itself and its temp file are never candidates —
+        // unless a SAF folder is set, in which case the local single file is a
+        // leftover from before the folder was chosen and is legacy too.
+        if (folderUri(context) != null) {
+            File(backupDir(context), BACKUP_FILE_NAME).takeIf { it.exists() && it.length() > 0 }?.let { file ->
+                out += LegacyCandidate(
+                    lastModified = file.lastModified(),
+                    read = { runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } },
+                    delete = { runCatching { file.delete() }.getOrDefault(false) }
+                )
+            }
+        }
+        backupDir(context).listFiles()
+            ?.filter { it.isFile && it.name != BACKUP_FILE_NAME && it.name != TEMP_FILE_NAME }
+            ?.forEach { file ->
+                out += LegacyCandidate(
+                    lastModified = file.lastModified(),
+                    read = { runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } },
+                    delete = { runCatching { file.delete() }.getOrDefault(false) }
+                )
+            }
+        return out
+    }
+
+    private fun isValidBackupBytes(bytes: ByteArray, uid: String): Boolean = runCatching {
+        val root = JSONObject(String(decrypt(bytes, uid), StandardCharsets.UTF_8))
+        root.optString("magic") == MAGIC && root.optString("uid") == uid
+    }.getOrDefault(false)
 
     /**
      * Updates the ONE backup file of this account in place. The current local cache is merged
@@ -77,18 +369,14 @@ object TextBackupManager {
             // re-downloaded from the server anyway, and leaving them out keeps the single file small.
         }
         val bytes = encrypt(root.toString().toByteArray(StandardCharsets.UTF_8), uid)
-        // The public encrypted file is the single source of truth. Never silently report
-        // success if storage failed, and remove the legacy app-private duplicate only after
-        // the in-place public write succeeds.
-        writePublic(context, uid, bytes)
-        deleteLegacyPrivate(context, uid)
+        // The single file is the only source of truth. Never silently report success
+        // if storage failed; legacy duplicates are removed only after it succeeds.
+        if (!writeSingleFile(context, uid, bytes)) error("Could not save the backup file")
+        deleteLegacyCopies(context, uid)
         prefs(context).edit().putLong("last_backup_at", System.currentTimeMillis()).putLong("last_backup_bytes", bytes.size.toLong())
             .putInt("last_backup_messages", (root.optJSONArray("messages")?.length() ?: 0) + (root.optJSONArray("groupMessages")?.length() ?: 0)).apply()
         Result(restored = false, itemCount = root.optJSONArray("messages")?.length() ?: 0)
     }.getOrElse { Result(false, reason = it.message ?: "backup failed") }
-
-    /** Where the single backup file lives, for the Settings screen. */
-    fun publicLocation(uid: String): String = "Documents/Convo Chat Backups/$FILE_PREFIX$uid$FILE_SUFFIX"
 
     // ---- Backup folder chosen by the user (Storage Access Framework) ------------------------
     //
@@ -106,8 +394,8 @@ object TextBackupManager {
         val tree = folderUri(context)
         val p = prefs(context)
         return Status(
-            folderLabel = tree?.let { runCatching { android.provider.DocumentsContract.getTreeDocumentId(it).substringAfter(':').ifBlank { "Selected folder" } }.getOrDefault("Selected folder") }
-                ?: "Documents/$PUBLIC_DIR",
+            folderLabel = tree?.let { runCatching { DocumentsContract.getTreeDocumentId(it).substringAfter(':').ifBlank { "Selected folder" } }.getOrDefault("Selected folder") }
+                ?: "App storage/Backups",
             folderConnected = tree != null,
             lastBackupAt = p.getLong("last_backup_at", 0L), bytes = p.getLong("last_backup_bytes", 0L), messages = p.getInt("last_backup_messages", 0)
         )
@@ -146,43 +434,130 @@ object TextBackupManager {
         prefs(context).edit().remove("tree_uri").apply()
     }
 
-    /** All backup documents of this account inside the granted folder (document uri → name). */
-    private fun treeFiles(context: Context, tree: Uri, uid: String): List<Pair<Uri, String>> = runCatching {
-        val dc = android.provider.DocumentsContract.getTreeDocumentId(tree)
-        val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, dc)
+    // ---- Single-file write / read ---------------------------------------------------------
+
+    /**
+     * Atomically overwrites the single backup file — and only that file.
+     * SAF folder set: the one file inside it. Otherwise: the one file in the
+     * app-specific backup directory (temp file + rename, never a new name).
+     * Returns false instead of writing anywhere else when the target cannot
+     * be written, so a failure can never silently create a second copy.
+     */
+    private fun writeSingleFile(context: Context, uid: String, bytes: ByteArray): Boolean {
+        folderUri(context)?.let { tree -> return writeTree(context, tree, uid, bytes) }
+        return runCatching {
+            val dir = backupDir(context)
+            val target = File(dir, BACKUP_FILE_NAME)
+            val tmp = File(dir, TEMP_FILE_NAME)
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                // renameTo can fail across filesystems; same-directory fallback.
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Bytes of the single file only (SAF file when set, else the app-specific file). */
+    private fun readSingleFileBytes(context: Context): ByteArray? {
+        folderUri(context)?.let { tree -> readTreeSingle(context, tree)?.let { return it } }
+        val file = File(backupDir(context), BACKUP_FILE_NAME)
+        return file.takeIf { it.exists() && it.length() > 0 }
+            ?.let { runCatching { it.readBytes() }.getOrNull() }
+    }
+
+    /** The single v7 file inside the granted folder, or null. */
+    private fun treeSingleUri(context: Context, tree: Uri): Uri? = runCatching {
+        val docId = DocumentsContract.getTreeDocumentId(tree)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        context.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == BACKUP_FILE_NAME) {
+                    return@runCatching DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+                }
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun treeSingleInfo(context: Context, tree: Uri): BackupFileInfo? {
+        val uri = treeSingleUri(context, tree) ?: return null
+        val label = runCatching { DocumentsContract.getTreeDocumentId(tree).substringAfter(':').ifBlank { "Selected folder" } }.getOrDefault("Selected folder")
+        var size = 0L
+        var modified = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    size = c.getLong(0)
+                    modified = c.getLong(1)
+                }
+            }
+        }
+        return BackupFileInfo(
+            name = BACKUP_FILE_NAME,
+            location = "$label/$BACKUP_FILE_NAME",
+            sizeBytes = size,
+            lastModified = modified
+        )
+    }
+
+    /** Legacy v6 backup documents of this account inside the granted folder. */
+    private fun treeLegacyFiles(context: Context, tree: Uri, uid: String): List<Triple<Uri, String, Long>> = runCatching {
+        val docId = DocumentsContract.getTreeDocumentId(tree)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
         val out = mutableListOf<Triple<Uri, String, Long>>()
         context.contentResolver.query(
             children,
-            arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME, android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
             null, null, null
         )?.use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(1).orEmpty()
-                if (name.startsWith("$FILE_PREFIX$uid") && name.endsWith(FILE_SUFFIX)) {
-                    out += Triple(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), name, c.getLong(2))
+                val isLegacy = name != BACKUP_FILE_NAME &&
+                    ((name.startsWith("$FILE_PREFIX$uid") && name.endsWith(FILE_SUFFIX)) ||
+                        (name.startsWith("convo-chat-backup") && name != BACKUP_FILE_NAME))
+                if (isLegacy) {
+                    out += Triple(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), name, c.getLong(2))
                 }
             }
         }
-        // Exact name first, then the most recently modified copy.
-        out.sortedWith(compareByDescending<Triple<Uri, String, Long>> { it.second == "$FILE_PREFIX$uid$FILE_SUFFIX" }.thenByDescending { it.third }).map { it.first to it.second }
+        out.sortedByDescending { it.third }
     }.getOrDefault(emptyList())
 
+    /** Overwrites the ONE file in the granted folder; deletes v6 duplicates there. */
     private fun writeTree(context: Context, tree: Uri, uid: String, bytes: ByteArray): Boolean = runCatching {
-        val name = "$FILE_PREFIX$uid$FILE_SUFFIX"
-        val files = treeFiles(context, tree, uid)
-        val target = files.firstOrNull()?.first ?: run {
-            val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
-            android.provider.DocumentsContract.createDocument(context.contentResolver, parent, "application/octet-stream", name) ?: error("Could not create the backup file")
+        val target = treeSingleUri(context, tree) ?: run {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            DocumentsContract.createDocument(context.contentResolver, parent, "application/octet-stream", BACKUP_FILE_NAME)
+                ?: error("Could not create the backup file")
         }
         (context.contentResolver.openOutputStream(target, "wt") ?: error("Could not open the backup file")).use { it.write(bytes); it.flush() }
-        // One file only: remove any older duplicates of this account in the folder.
-        files.drop(1).forEach { extra -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, extra.first) } }
+        // One file only: remove any v6 duplicates of this account in the folder.
+        treeLegacyFiles(context, tree, uid).forEach { legacy ->
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, legacy.first) }
+        }
         true
     }.getOrDefault(false)
 
-    private fun readTree(context: Context, tree: Uri, uid: String): ByteArray? =
-        treeFiles(context, tree, uid).firstOrNull()?.let { file ->
-            runCatching { context.contentResolver.openInputStream(file.first)?.use(InputStream::readBytes) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    /** Reads the single v7 file from the granted folder, if it is there. */
+    private fun readTreeSingle(context: Context, tree: Uri): ByteArray? =
+        treeSingleUri(context, tree)?.let { uri ->
+            runCatching { context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+
+    /** Reads the newest legacy v6 file from the granted folder, if there is one. */
+    private fun readTreeLegacy(context: Context, tree: Uri, uid: String): ByteArray? =
+        treeLegacyFiles(context, tree, uid).firstOrNull()?.let { legacy ->
+            runCatching { context.contentResolver.openInputStream(legacy.first)?.use(InputStream::readBytes) }.getOrNull()?.takeIf { it.isNotEmpty() }
         }
 
     suspend fun restoreLatest(context: Context, uid: String): Result = runCatching {
@@ -191,8 +566,8 @@ object TextBackupManager {
         if (root.optString("magic") != MAGIC || root.optString("uid") != uid) {
             return@runCatching Result(false, reason = "backup does not belong to this account")
         }
-        // Migrate/clean the old two-copy layout after a valid file has been authenticated.
-        runCatching { writePublic(context, uid, bytes); deleteLegacyPrivate(context, uid) }
+        // Migrate the restored content into the single file, then drop legacy copies.
+        runCatching { if (writeSingleFile(context, uid, bytes)) deleteLegacyCopies(context, uid) }
         val dao = AppDatabase.getDatabase(context).cacheDao()
         var count = 0
 
@@ -377,116 +752,62 @@ object TextBackupManager {
     private fun legacyPrivateFile(context: Context, uid: String) =
         File(context.filesDir, "secret_backups/$FILE_PREFIX$uid$FILE_SUFFIX")
 
-    private fun deleteLegacyPrivate(context: Context, uid: String) {
-        val file = legacyPrivateFile(context, uid)
-        runCatching { file.delete() }
-        runCatching { file.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete() }
-    }
-
     private const val PUBLIC_DIR = "Convo Chat Backups"
 
-    /** Finds this account's single public backup file (and any legacy timestamped copies we own). */
-    private fun queryPublic(context: Context, uid: String): List<Pair<Uri, String>> {
+    /** Legacy v6 backup files of this account in Documents/MediaStore (uri, name, modified). */
+    private fun queryPublic(context: Context, uid: String): List<Triple<Uri, String, Long>> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
         val collection = MediaStore.Files.getContentUri("external")
-        val projection = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME)
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.DATE_MODIFIED
+        )
         val selection = "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
-        val out = mutableListOf<Pair<Uri, String>>()
+        val out = mutableListOf<Triple<Uri, String, Long>>()
         runCatching {
             context.contentResolver.query(collection, projection, selection, arrayOf("$FILE_PREFIX$uid%$FILE_SUFFIX"), "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC")?.use { c ->
-                while (c.moveToNext()) out += Uri.withAppendedPath(collection, c.getLong(0).toString()) to c.getString(1)
+                while (c.moveToNext()) out += Triple(Uri.withAppendedPath(collection, c.getLong(0).toString()), c.getString(1), c.getLong(2) * 1000L)
             }
         }
         return out
     }
 
-    private fun writePublic(context: Context, uid: String, bytes: ByteArray) {
-        val name = "$FILE_PREFIX$uid$FILE_SUFFIX"
-        // Preferred: the folder the user granted — always the same single file, survives reinstall.
-        folderUri(context)?.let { tree -> if (writeTree(context, tree, uid, bytes)) return }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val found = queryPublic(context, uid)
-            // Reuse ANY backup file this install already owns (after a reinstall Android names the
-            // new one "…(1).cbackup"); matching only the exact name created a new file every time.
-            val existing = found.firstOrNull { it.second == name } ?: found.firstOrNull()
-            var keepUri: Uri? = null
-            val wroteExisting = existing != null && runCatching {
-                val stream = context.contentResolver.openOutputStream(existing.first, "wt") ?: error("Could not open backup file")
-                stream.use { it.write(bytes); it.flush() }
-                true
-            }.getOrDefault(false)
-            if (wroteExisting) {
-                keepUri = existing!!.first
-            } else {
-                val values = ContentValues().apply {
-                    put(MediaStore.Files.FileColumns.DISPLAY_NAME, name)
-                    put(MediaStore.Files.FileColumns.MIME_TYPE, "application/octet-stream")
-                    put(MediaStore.Files.FileColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/" + PUBLIC_DIR)
-                    put(MediaStore.Files.FileColumns.IS_PENDING, 1)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
-                    ?: error("Could not create the backup file")
-                try {
-                    val stream = context.contentResolver.openOutputStream(uri) ?: error("Could not open the backup file")
-                    stream.use { it.write(bytes); it.flush() }
-                    val published = context.contentResolver.update(
-                        uri, ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }, null, null
-                    )
-                    if (published <= 0) error("Could not finish writing the backup file")
-                    keepUri = uri
-                } catch (error: Exception) {
-                    context.contentResolver.delete(uri, null, null)
-                    throw error
-                }
-            }
-            // Remove duplicate same-name files and timestamped backups made by older versions,
-            // keeping only the URI that was just updated or created.
-            val keep = keepUri ?: error("Backup file was not saved")
-            queryPublic(context, uid).filter { it.first != keep }.forEach {
-                runCatching { context.contentResolver.delete(it.first, null, null) }
-            }
-        } else {
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), PUBLIC_DIR).apply {
-                if (!exists() && !mkdirs()) error("Could not create backup folder")
-            }
-            val target = File(dir, name)
-            val tmp = File(dir, "$name.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
-            }
-            dir.listFiles { file -> file.name.startsWith("$FILE_PREFIX$uid-") && file.name.endsWith(FILE_SUFFIX) }
-                ?.filter { it != target }?.forEach { it.delete() }
-        }
-    }
-
+    /**
+     * Reads the newest valid backup for this account. The single v7 file is
+     * tried first; v6 legacy copies are only a fallback so an upgrade can
+     * still restore, and are migrated into the single file by the caller.
+     * Returns null when nothing readable exists.
+     */
     private fun readLatest(context: Context, uid: String): ByteArray? {
-        // The older exporter wrote the private copy before attempting the public copy. Prefer a
-        // valid legacy private copy during the one-time migration so a failed older public write
-        // cannot make the restored history older than it needs to be.
+        // 1. The single file (SAF folder when set, else the app-specific directory).
+        readSingleFileBytes(context)?.let { bytes ->
+            if (isValidBackupBytes(bytes, uid)) return bytes
+        }
+        // 2. Legacy copies, newest first.
+        folderUri(context)?.let { tree -> readTreeLegacy(context, tree, uid)?.let { bytes -> if (isValidBackupBytes(bytes, uid)) return bytes } }
         val legacy = legacyPrivateFile(context, uid).takeIf { it.exists() && it.length() > 0 }?.let { runCatching { it.readBytes() }.getOrNull() }
-        if (legacy != null && runCatching {
-                val root = JSONObject(String(decrypt(legacy, uid), StandardCharsets.UTF_8))
-                root.optString("magic") == MAGIC && root.optString("uid") == uid
-            }.getOrDefault(false)
-        ) return legacy
-        folderUri(context)?.let { tree -> readTree(context, tree, uid)?.let { return it } }
-        val name = "$FILE_PREFIX$uid$FILE_SUFFIX"
+        if (legacy != null && isValidBackupBytes(legacy, uid)) return legacy
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val found = queryPublic(context, uid)
-            val pick = found.firstOrNull { it.second == name } ?: found.firstOrNull()
-            pick?.let { p ->
-                runCatching { context.contentResolver.openInputStream(p.first)?.use(InputStream::readBytes) }
-                    .getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
+            queryPublic(context, uid).forEach { found ->
+                runCatching { context.contentResolver.openInputStream(found.first)?.use(InputStream::readBytes) }
+                    .getOrNull()?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                        if (isValidBackupBytes(bytes, uid)) return bytes
+                    }
             }
         } else {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), PUBLIC_DIR)
-            File(dir, name).takeIf { it.exists() && it.length() > 0 }?.let { return it.readBytes() }
             dir.listFiles { file -> file.name.startsWith("$FILE_PREFIX$uid") && file.name.endsWith(FILE_SUFFIX) }
-                ?.maxByOrNull { it.lastModified() }?.takeIf { it.length() > 0 }?.let { return it.readBytes() }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { file ->
+                    runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                        if (isValidBackupBytes(bytes, uid)) return bytes
+                    }
+                }
         }
-        return legacy
+        // Nothing valid: hand back the single file's bytes (if any) so the caller
+        // can report "invalid backup" instead of "no backup found".
+        return readSingleFileBytes(context) ?: legacy
     }
 }
 

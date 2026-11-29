@@ -70,8 +70,13 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     suspend fun requestGoogleCredential(preferredEmail: String? = null): Credential {
-        val serverClientId = context.getString(R.string.default_web_client_id)
-        require(serverClientId.isNotBlank()) { "Missing default_web_client_id; download a fresh google-services.json" }
+        // v7: no longer reads R.string.default_web_client_id (that resource is only
+        // generated when google-services.json is present, and that file is not in git).
+        // The Web client ID now lives in R.string.google_web_client_id — see strings.xml.
+        val serverClientId = context.getString(R.string.google_web_client_id)
+        require(serverClientId.isNotBlank() && serverClientId != "YOUR_GOOGLE_WEB_CLIENT_ID") {
+            "Google sign-in is not configured; set google_web_client_id (see docs/SETUP-SECRETS.md)"
+        }
         if (preferredEmail.isNullOrBlank()) {
             val explicit = GetCredentialRequest.Builder()
                 .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId).build()).build()

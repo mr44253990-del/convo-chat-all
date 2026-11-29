@@ -202,11 +202,22 @@ fun PostComposerScreen(viewModel: ChatViewModel, onBack: () -> Unit, onPublished
         }
     }
 
-    // v5.3 audio library (shown only while the admin has it switched on).
+    // v7.0 post music (shown only while the admin has the audio library switched on).
+    // Text-only posts keep working exactly as before when no track is picked.
     val composerConfig by viewModel.flagshipConfig.collectAsState()
     var pickedAudio by remember { mutableStateOf<com.ebchat.data.AudioTrack?>(null) }
-    var showAudioLibrary by remember { mutableStateOf(false) }
-    if (showAudioLibrary) AudioLibrarySheet(composerConfig, onPick = { pickedAudio = it }, onDismiss = { showAudioLibrary = false })
+    var showPostMusicPicker by remember { mutableStateOf(false) }
+    if (showPostMusicPicker) PostMusicPicker(
+        config = composerConfig,
+        initialTrack = pickedAudio,
+        onAttach = { track ->
+            val error = com.ebchat.data.PostMusic.audioUrlError(track.url)
+            if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+            else { pickedAudio = track; showPostMusicPicker = false }
+        },
+        onDetach = { pickedAudio = null },
+        onDismiss = { showPostMusicPicker = false }
+    )
     DisposableEffect(Unit) { onDispose { com.ebchat.data.AudioStreamPlayer.stop() } }
 
     Scaffold(
@@ -380,7 +391,7 @@ fun PostComposerScreen(viewModel: ChatViewModel, onBack: () -> Unit, onPublished
             if (composerConfig.audioLibraryEnabled) {
                 val track = pickedAudio
                 if (track != null) AudioTrackChip(track.title, track.artist, track.artwork, track.url, track.source, onRemove = { pickedAudio = null })
-                else OutlinedButton(onClick = { showAudioLibrary = true }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                else OutlinedButton(onClick = { showPostMusicPicker = true }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text(if (imageMedia.isNotEmpty()) "Add music to this photo" else "Add music")
                 }
@@ -420,11 +431,11 @@ fun PostComposerScreen(viewModel: ChatViewModel, onBack: () -> Unit, onPublished
                         Text("Add music from the audio library", fontWeight = FontWeight.Bold)
                         val track = pickedAudio
                         if (track != null) AudioTrackChip(track.title, track.artist, track.artwork, track.url, track.source, onRemove = { pickedAudio = null })
-                        Button(onClick = { showAudioLibrary = true }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { showPostMusicPicker = true }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                             Text(if (track == null) "Open audio library" else "Choose a different track")
                         }
-                        Text("Songs (iTunes previews), independent artists (Audius) and live radio.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Songs (iTunes / Deezer previews), independent artists (Audius, Jamendo, Free Music Archive), open music (Openverse) and live radio.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     when (toolTab) {
                         "media" -> {

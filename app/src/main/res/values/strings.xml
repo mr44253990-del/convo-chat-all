@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">Convo Chat</string>
+    <!-- Google Sign-In Web client ID (OAuth client_type 1). Replace with the real value
+         from Firebase Console (or the CI secret) — never commit a real key here.
+         See docs/SETUP-SECRETS.md. When this is still the placeholder, Google
+         sign-in is disabled with a clear message instead of crashing. -->
+    <string name="google_web_client_id" translatable="false">YOUR_GOOGLE_WEB_CLIENT_ID</string>
 </resources>

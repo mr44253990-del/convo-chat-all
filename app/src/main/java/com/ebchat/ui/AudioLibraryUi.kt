@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +49,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun sourceLabel(source: String) = when (source) {
-    "all" -> "All"; "audius" -> "Audius"; "itunes" -> "iTunes"; "radio" -> "Radio"; "deezer" -> "Deezer"; "openverse" -> "Open music"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"; else -> "Audio"
+    "all" -> "All"; "audius" -> "Audius"; "itunes" -> "iTunes"; "radio" -> "Radio"; "deezer" -> "Deezer"; "openverse" -> "Open music"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"; "fma" -> "Free Music Archive"; else -> "Audio"
 }
 private fun sourceColors(source: String) = when (source) {
     "audius" -> listOf(Color(0xFFCC0FE0), Color(0xFF7E1BCC))
@@ -58,6 +59,7 @@ private fun sourceColors(source: String) = when (source) {
     "openverse" -> listOf(Color(0xFFFFB03A), Color(0xFFFF6F3C))
     "jamendo" -> listOf(Color(0xFF19C37D), Color(0xFF0E8F5A))
     "freesound" -> listOf(Color(0xFF3AA0FF), Color(0xFF1463E6))
+    "fma" -> listOf(Color(0xFFFFC53D), Color(0xFFB7791F))
     else -> listOf(Color(0xFF8B7BFF), Color(0xFF36D8E6))
 }
 
@@ -68,6 +70,8 @@ fun enabledAudioSources(config: FlagshipConfig): List<String> = if (!config.audi
     if (config.audioDeezerEnabled) add("deezer")
     if (config.audioRadioEnabled) add("radio")
     if (config.audioOpenverseEnabled) add("openverse")
+    // Free Music Archive needs no key and has no admin switch: it is on whenever the library is.
+    add("fma")
     if (config.audioJamendoEnabled && config.audioJamendoClientId.isNotBlank()) add("jamendo")
     if (config.audioFreesoundEnabled && config.audioFreesoundKey.isNotBlank()) add("freesound")
 }
@@ -80,6 +84,24 @@ fun EqualizerBars(color: Color, playing: Boolean, modifier: Modifier = Modifier)
         listOf(520, 380, 640, 450).forEach { duration ->
             val h by motion.animateFloat(.25f, 1f, infiniteRepeatable(tween(duration, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "bar")
             Box(Modifier.width(3.dp).fillMaxHeight(if (playing) h else .3f).clip(RoundedCornerShape(2.dp)).background(color))
+        }
+    }
+}
+
+/** Pulsing placeholder rows shown while a search is running, so the list never looks dead. */
+@Composable
+private fun AudioSearchSkeleton() {
+    val pulse by rememberInfiniteTransition(label = "skeleton").animateFloat(.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(6) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(50.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .12f * pulse)))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.fillMaxWidth(.7f).height(14.dp).clip(RoundedCornerShape(7.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .12f * pulse)))
+                    Box(Modifier.fillMaxWidth(.45f).height(11.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .10f * pulse)))
+                }
+            }
         }
     }
 }
@@ -100,18 +122,53 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
     var results by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // Per-provider outcome for the last search ("all" tab): ok / skipped / error message.
+    var providerStatuses by remember { mutableStateOf<List<com.ebchat.data.ProviderResult>>(emptyList()) }
+    // Bumped by Retry so the search effect below re-runs for the same query.
+    var retrySeq by remember { mutableIntStateOf(0) }
+    // Monotonic id: a search that finishes after a newer one started is discarded,
+    // so a slow provider can never overwrite fresher results.
+    var searchSeq by remember { mutableIntStateOf(0) }
+    // Recent searches, kept on-device only (SharedPreferences, newest first, max 8).
+    val recentPrefs = remember { context.getSharedPreferences("convo_audio_recent", android.content.Context.MODE_PRIVATE) }
+    var recentSearches by remember { mutableStateOf(recentPrefs.getStringSet("queries", emptySet())?.toList().orEmpty()) }
+    fun rememberQuery(q: String) {
+        val clean = q.trim().take(60)
+        if (clean.isBlank()) return
+        val updated = (listOf(clean) + recentSearches.filter { it != clean }).take(8)
+        recentSearches = updated
+        recentPrefs.edit().putStringSet("queries", updated.toSet()).apply()
+    }
     val playing by AudioStreamPlayer.playingUrl.collectAsState()
     val loading by AudioStreamPlayer.loading.collectAsState()
-    LaunchedEffect(source, submitted) {
+    LaunchedEffect(source, submitted, retrySeq) {
         if (source.isBlank()) return@LaunchedEffect
-        busy = true; failed = false
-        val found = runCatching {
-            if (source == "all") AudioLibraryApi.searchAll(realSources, submitted, config) else AudioLibraryApi.search(source, submitted, config)
-        }.getOrDefault(emptyList())
-        results = found; busy = false; failed = found.isEmpty()
+        val mySeq = ++searchSeq
+        busy = true; failed = false; providerStatuses = emptyList()
+        val statuses: List<com.ebchat.data.ProviderResult> = if (source == "all") {
+            runCatching { AudioLibraryApi.searchAllDetailed(realSources, submitted, config) }.getOrDefault(realSources.map { com.ebchat.data.ProviderResult(it, error = "Request failed") })
+        } else {
+            listOf(runCatching { com.ebchat.data.ProviderResult(source, tracks = AudioLibraryApi.search(source, submitted, config).take(12)) }
+                .getOrElse { com.ebchat.data.ProviderResult(source, error = it.message?.take(120) ?: "Request failed") })
+        }
+        // A newer search started while this one was running: drop these stale results.
+        if (mySeq != searchSeq) return@LaunchedEffect
+        providerStatuses = statuses
+        // Same merge as AudioLibraryApi.searchAll: interleave, then dedupe by (title, artist).
+        val lists = statuses.map { it.tracks }
+        val merged = ArrayList<AudioTrack>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until longest) lists.forEach { list -> list.getOrNull(i)?.let(merged::add) }
+        results = merged.distinctBy { it.title.trim().lowercase() to it.artist.trim().lowercase() }
+        busy = false; failed = results.isEmpty()
     }
-    // Search as you type (after a short pause).
-    LaunchedEffect(query) { delay(650); if (query.trim() != submitted) submitted = query.trim() }
+    // Search as you type, 400ms after the last keystroke; changing the query restarts
+    // this effect, which cancels the pending search — the previous request never fires.
+    LaunchedEffect(query) {
+        delay(400)
+        val clean = query.trim()
+        if (clean != submitted) { submitted = clean; if (clean.isNotBlank()) rememberQuery(clean) }
+    }
     DisposableEffect(Unit) { onDispose { AudioStreamPlayer.stop() } }
     val spin by rememberInfiniteTransition(label = "disc").animateFloat(0f, 360f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "spin")
 
@@ -165,17 +222,58 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
                         "radio" -> "Live stations from Radio Browser — they keep playing until stopped"
                         "openverse" -> "Openly licensed music and sounds (Freesound, Jamendo, Wikimedia…)"
                         "jamendo" -> "Full tracks from independent artists on Jamendo"
+                        "freesound" -> "Sound effects, loops and clips from Freesound"
+                        "fma" -> "Free tracks from the Free Music Archive (via archive.org)"
                         else -> "Full tracks from independent artists on Audius"
                     },
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
+                // Per-provider status ("All" tab only): one provider failing never hides the others.
+                if (source == "all" && providerStatuses.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        providerStatuses.forEach { status ->
+                            val label = AudioLibraryApi.providerLabel(status.source) + ": " + when {
+                                status.tracks.isNotEmpty() -> "ok"
+                                status.skipped -> "skipped"
+                                status.error != null -> "error — ${status.error}"
+                                else -> "no results"
+                            }
+                            val tint = when { status.tracks.isNotEmpty() -> Color(0xFF2E7D32); status.skipped -> MaterialTheme.colorScheme.onSurfaceVariant; else -> Color(0xFFC62828) }
+                            Text(label, fontSize = 11.sp, color = tint, modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = .12f)).padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                    }
+                }
+                // Recent searches (shown while the box is empty).
+                if (query.isBlank() && recentSearches.isNotEmpty() && !busy) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Text("Recent searches", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            recentSearches.forEach { past ->
+                                AssistChip(onClick = { query = past }, label = { Text(past, fontSize = 12.sp) }, leadingIcon = { Icon(Icons.Default.History, null, Modifier.size(14.dp)) })
+                            }
+                        }
+                    }
+                }
                 when {
-                    busy -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    busy -> AudioSearchSkeleton()
                     failed -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.SearchOff, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(8.dp))
-                            Text("Nothing found. Try other words, or check the connection.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            // WHY it is empty matters: every provider down is a connection
+                            // problem; providers answering but finding nothing is a spelling problem.
+                            val allFailed = providerStatuses.isNotEmpty() && providerStatuses.none { it.tracks.isNotEmpty() }
+                            Text(
+                                if (allFailed) "All providers failed — check your connection and try again."
+                                else if (submitted.isNotBlank()) "No results for '$submitted' on any provider — try another spelling or a different song or artist."
+                                else "Nothing found here yet — try searching for a song or artist.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedButton(onClick = { retrySeq++ }, shape = CircleShape) {
+                                Icon(Icons.Default.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Retry")
+                            }
                         }
                     }
                     else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -338,6 +436,6 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
         }
         OutlinedButton(onClick = { showPreview = true }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Icon(Icons.Default.Headphones, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Preview the library") }
         if (testResult.isNotBlank()) Text(testResult, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(12.dp))
-        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. The Free Music Archive is included automatically whenever the library is on (no key, via archive.org). Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

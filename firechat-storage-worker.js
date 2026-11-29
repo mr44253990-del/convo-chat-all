@@ -9,11 +9,32 @@
  * changing the Supabase Project URL/provider in Admin Settings does not require editing
  * or redeploying this Worker. Android sends Firebase ID tokens only; the Supabase
  * service-role credential stays server-side.
+ *
+ * Uploads:
+ * - Single-shot `POST /storage/upload` keeps its 95 MB Worker request limit
+ *   (MAX_UPLOAD_BYTES) — one HTTP body cannot be larger than that.
+ * - Chunked `POST /storage/upload/init|part|complete` (+ `GET .../status`,
+ *   `POST .../abort`) has NO client size cap: the Android client splits any
+ *   file into 8 MiB parts, uploads them one by one with a SHA-256 per part,
+ *   and the Worker assembles them. The only limit is SERVER_QUOTA_BYTES, a
+ *   server-side abuse guard set far above any realistic chat file.
  */
 
 const VERSION = "1.0.0";
 const AUTH_SCOPE = "https://www.googleapis.com/auth/datastore";
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
+/**
+ * Chunked-upload protocol (see docs/UPLOADS-V7.md).
+ * CHUNK_SIZE_BYTES is the part size the Android client uses; MAX_PART_BYTES
+ * is the largest single part the Worker will accept, so one request stays
+ * small enough for the Workers runtime. SERVER_QUOTA_BYTES is a server-side
+ * abuse guard, NOT a client cap — the client never rejects a file for size,
+ * and chat uploads are effectively unlimited up to this quota.
+ */
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
+const MAX_PART_BYTES = 32 * 1024 * 1024;
+const SERVER_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
+const CHUNKED_STAGING_PREFIX = "__chunked";
 const BUCKET_DEFINITIONS = Object.freeze([
   { field: "bucketAvatars", defaultId: "avatars", purpose: "Profile, cover, and group photos" },
   { field: "bucketChatImages", defaultId: "chat_images", purpose: "Chat attachments, stories, and payment proofs" },
@@ -46,7 +67,7 @@ export default {
       return new Response("OK", {
         headers: corsHeaders({
           "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, Authorization"
+          "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Part-Sha256"
         })
       });
     }
@@ -68,6 +89,21 @@ export default {
         projectId: account?.project_id || null,
         configDocument: "app_config/storage",
         uploadLimitBytes: MAX_UPLOAD_BYTES,
+        uploadLimitNote: "Single-shot /storage/upload only. Chunked uploads have no client size cap; see chunkedUpload.",
+        chunkedUpload: {
+          enabled: true,
+          chunkSizeBytes: CHUNK_SIZE_BYTES,
+          maxPartBytes: MAX_PART_BYTES,
+          serverQuotaBytes: SERVER_QUOTA_BYTES,
+          clientSizeLimitBytes: null,
+          endpoints: [
+            "/storage/upload/init",
+            "/storage/upload/part",
+            "/storage/upload/complete",
+            "/storage/upload/status",
+            "/storage/upload/abort"
+          ]
+        },
         timestamp: Date.now(),
         instructions: missing
       }, ok ? 200 : 503);
@@ -209,6 +245,317 @@ export default {
         }, 201);
       } catch (error) {
         return jsonResponse({ ok: false, error: "Storage upload could not be completed", message: safeError(error) }, 502);
+      }
+    }
+
+    // ---- Chunked / resumable uploads (no client size cap) ----
+    // Flow: POST /storage/upload/init -> POST /storage/upload/part (per 8 MiB
+    // chunk, with X-Part-Sha256) -> POST /storage/upload/complete. Parts are
+    // staged under __chunked/<uploadId>/ in the target bucket (the uploadId
+    // contains a random UUID, so staged parts are unguessable) and deleted
+    // once the final object is assembled. GET /storage/upload/status lets a
+    // client resume after process death without re-uploading finished parts.
+    // The single-shot /storage/upload route above is untouched.
+
+    if (request.method === "POST" && path === "/storage/upload/init") {
+      const auth = await authenticateCaller(request, env);
+      if (!auth.ok) return auth.response;
+      try {
+        const payload = await request.json().catch(() => ({}));
+        const config = await readStorageConfig(auth.account);
+        if (!config || config.provider !== "supabase") {
+          return jsonResponse({ ok: false, error: "Supabase is not the active storage provider", message: "An admin must enable Supabase in Admin Settings before uploads can use this Worker." }, 409);
+        }
+        const base = normalizeSupabaseBase(config.supabaseUrl);
+        if (!base) return jsonResponse({ ok: false, error: "Invalid Supabase Project URL in app_config/storage" }, 503);
+        const serviceKey = getSupabaseServiceKey(env);
+        if (!serviceKey) return missingServiceKeyResponse();
+        const configured = readConfiguredBuckets(config);
+        if (!configured.ok) return jsonResponse({ ok: false, error: configured.error }, 503);
+
+        const bucket = String(payload.bucket || "").trim().toLowerCase();
+        const kind = String(payload.kind || "attachment").trim().toLowerCase();
+        const requestedName = String(payload.filename || "file");
+        const contentType = String(payload.contentType || "application/octet-stream").slice(0, 160);
+        const totalBytes = Number(payload.totalBytes);
+        const clientChunkSize = Number(payload.chunkSizeBytes) || CHUNK_SIZE_BYTES;
+        const target = validateUploadTarget(config, configured, bucket, kind, requestedName, auth.caller, env);
+        if (!target.ok) return jsonResponse({ ok: false, error: target.error, message: target.message }, target.status);
+        if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+          return jsonResponse({ ok: false, error: "totalBytes must be greater than zero", message: "Empty files cannot use chunked upload; use the single-shot /storage/upload endpoint instead." }, 400);
+        }
+        if (totalBytes > SERVER_QUOTA_BYTES) {
+          return jsonResponse({ ok: false, error: "File exceeds the server storage quota", message: `Chunked uploads are capped at ${SERVER_QUOTA_BYTES} bytes by the server quota (not a client limit).`, maxBytes: SERVER_QUOTA_BYTES, serverQuotaBytes: SERVER_QUOTA_BYTES }, 413);
+        }
+        if (!Number.isFinite(clientChunkSize) || clientChunkSize <= 0 || clientChunkSize > MAX_PART_BYTES) {
+          return jsonResponse({ ok: false, error: `chunkSizeBytes must be between 1 and ${MAX_PART_BYTES}` }, 400);
+        }
+        const chunkSizeBytes = Math.min(clientChunkSize, MAX_PART_BYTES);
+        const totalChunks = Math.ceil(totalBytes / chunkSizeBytes);
+        const uploadId = `up_${Date.now()}_${crypto.randomUUID()}`;
+        const safeName = safeFileName(requestedName);
+        const now = Date.now();
+        const updatesBucket = String(config.bucketUpdates || "updates");
+        const objectPath = bucket === updatesBucket
+          ? `releases/${now}_${crypto.randomUUID()}_${safeName}`
+          : `${auth.caller.sub}/${new Date(now).toISOString().slice(0, 10)}/${now}_${crypto.randomUUID()}_${safeName}`;
+        const session = {
+          uploadId, bucket, kind, filename: safeName, contentType,
+          totalBytes, totalChunks, chunkSizeBytes, objectPath,
+          ownerUid: auth.caller.sub, createdAt: now,
+          receivedParts: [], partSha256: {}
+        };
+        const stored = await writeChunkedSession(base, serviceKey, bucket, session);
+        if (!stored) {
+          return jsonResponse({ ok: false, error: "Could not start the chunked upload session", message: "Supabase did not accept the session record; retry the upload." }, 502);
+        }
+        return jsonResponse({
+          ok: true, uploadId, bucket, kind, objectPath,
+          chunkSizeBytes, totalChunks, totalBytes, contentType,
+          serverQuotaBytes: SERVER_QUOTA_BYTES,
+          clientSizeLimitBytes: null
+        }, 201);
+      } catch (error) {
+        return jsonResponse({ ok: false, error: "Chunked upload could not be started", message: safeError(error) }, 502);
+      }
+    }
+
+    if (request.method === "POST" && path === "/storage/upload/part") {
+      const auth = await authenticateCaller(request, env);
+      if (!auth.ok) return auth.response;
+      try {
+        const config = await readStorageConfig(auth.account);
+        if (!config || config.provider !== "supabase") {
+          return jsonResponse({ ok: false, error: "Supabase is not the active storage provider" }, 409);
+        }
+        const base = normalizeSupabaseBase(config.supabaseUrl);
+        if (!base) return jsonResponse({ ok: false, error: "Invalid Supabase Project URL in app_config/storage" }, 503);
+        const serviceKey = getSupabaseServiceKey(env);
+        if (!serviceKey) return missingServiceKeyResponse();
+
+        const uploadId = String(url.searchParams.get("uploadId") || "").trim();
+        const partIndex = Number(url.searchParams.get("partIndex"));
+        const bucket = String(url.searchParams.get("bucket") || "").trim().toLowerCase();
+        if (!uploadId || !Number.isInteger(partIndex) || partIndex < 0 || !bucket) {
+          return jsonResponse({ ok: false, error: "uploadId, bucket and partIndex query parameters are required" }, 400);
+        }
+        const session = await readChunkedSession(base, serviceKey, bucket, uploadId);
+        if (!session) {
+          return jsonResponse({ ok: false, error: "Chunked upload session not found", message: "The session may have expired or been aborted; start a new upload." }, 404);
+        }
+        if (session.ownerUid !== auth.caller.sub && !isAdminCaller(auth.caller, env)) {
+          return jsonResponse({ ok: false, error: "Not allowed to upload to another user's session" }, 403);
+        }
+        if (partIndex >= session.totalChunks) {
+          return jsonResponse({ ok: false, error: `partIndex ${partIndex} is out of range (0..${session.totalChunks - 1})` }, 400);
+        }
+        const expectedHash = String(request.headers.get("X-Part-Sha256") || "").trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+          return jsonResponse({ ok: false, error: "X-Part-Sha256 header with the chunk SHA-256 hex is required" }, 400);
+        }
+        const expectedSize = partIndex === session.totalChunks - 1
+          ? session.totalBytes - partIndex * session.chunkSizeBytes
+          : session.chunkSizeBytes;
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.length !== expectedSize) {
+          return jsonResponse({ ok: false, error: `Part ${partIndex} must be ${expectedSize} bytes, got ${bytes.length}` }, 400);
+        }
+        const actualHash = await sha256Hex(bytes);
+        if (actualHash !== expectedHash) {
+          return jsonResponse({ ok: false, error: `Part ${partIndex} failed its SHA-256 check`, message: "The part was corrupted in transit; re-send the same part.", expectedSha256: expectedHash, actualSha256: actualHash }, 400);
+        }
+        // Re-sending an already-confirmed part is an idempotent no-op success.
+        if (!session.receivedParts.includes(partIndex)) {
+          const stored = await putSupabaseObject(
+            base, serviceKey, session.bucket, chunkedPartPath(uploadId, partIndex),
+            bytes, "application/octet-stream", true
+          );
+          if (!stored.ok) {
+            return jsonResponse({ ok: false, error: `Could not store part ${partIndex} (HTTP ${stored.status})`, message: stored.detail }, 502);
+          }
+          session.receivedParts = [...session.receivedParts, partIndex].sort((a, b) => a - b);
+          session.partSha256[String(partIndex)] = actualHash;
+          await writeChunkedSession(base, serviceKey, session.bucket, session);
+        }
+        return jsonResponse({
+          ok: true, uploadId, partIndex,
+          receivedParts: session.receivedParts,
+          receivedCount: session.receivedParts.length,
+          totalChunks: session.totalChunks,
+          bytesReceived: chunkedBytesReceived(session)
+        });
+      } catch (error) {
+        return jsonResponse({ ok: false, error: "Chunk part could not be stored", message: safeError(error) }, 502);
+      }
+    }
+
+    if (request.method === "POST" && path === "/storage/upload/complete") {
+      const auth = await authenticateCaller(request, env);
+      if (!auth.ok) return auth.response;
+      try {
+        const payload = await request.json().catch(() => ({}));
+        const config = await readStorageConfig(auth.account);
+        if (!config || config.provider !== "supabase") {
+          return jsonResponse({ ok: false, error: "Supabase is not the active storage provider" }, 409);
+        }
+        const base = normalizeSupabaseBase(config.supabaseUrl);
+        if (!base) return jsonResponse({ ok: false, error: "Invalid Supabase Project URL in app_config/storage" }, 503);
+        const serviceKey = getSupabaseServiceKey(env);
+        if (!serviceKey) return missingServiceKeyResponse();
+
+        const uploadId = String(payload.uploadId || "").trim();
+        const bucket = String(payload.bucket || "").trim().toLowerCase();
+        if (!uploadId || !bucket) {
+          return jsonResponse({ ok: false, error: "uploadId and bucket are required" }, 400);
+        }
+        const session = await readChunkedSession(base, serviceKey, bucket, uploadId);
+        if (!session) {
+          return jsonResponse({ ok: false, error: "Chunked upload session not found", message: "The session may have expired or been aborted; start a new upload." }, 404);
+        }
+        if (session.ownerUid !== auth.caller.sub && !isAdminCaller(auth.caller, env)) {
+          return jsonResponse({ ok: false, error: "Not allowed to complete another user's upload" }, 403);
+        }
+        if (session.receivedParts.length !== session.totalChunks) {
+          const missing = [];
+          for (let i = 0; i < session.totalChunks; i++) {
+            if (!session.receivedParts.includes(i)) missing.push(i);
+          }
+          return jsonResponse({
+            ok: false, error: "Upload is incomplete",
+            message: `${session.receivedParts.length}/${session.totalChunks} parts received; upload the missing parts first.`,
+            receivedParts: session.receivedParts, missingParts: missing,
+            receivedCount: session.receivedParts.length, totalChunks: session.totalChunks
+          }, 409);
+        }
+        // Stream the parts in order into the final object, verifying each
+        // part's SHA-256 again while assembling. The whole file is never
+        // buffered in Worker memory (one 8 MiB part at a time). If assembly
+        // fails, the staged parts are kept so the client can retry complete.
+        let nextPart = 0;
+        let assemblyError = null;
+        const stream = new ReadableStream({
+          async pull(controller) {
+            if (assemblyError) {
+              controller.error(assemblyError);
+              return;
+            }
+            if (nextPart >= session.totalChunks) {
+              controller.close();
+              return;
+            }
+            const index = nextPart++;
+            try {
+              const partBytes = await getSupabaseObject(base, serviceKey, session.bucket, chunkedPartPath(session.uploadId, index));
+              if (partBytes === null) throw new Error(`Part ${index} is missing from staged storage`);
+              if (await sha256Hex(partBytes) !== session.partSha256[String(index)]) {
+                throw new Error(`Part ${index} failed its SHA-256 check during assembly`);
+              }
+              controller.enqueue(partBytes);
+            } catch (error) {
+              assemblyError = error;
+              controller.error(error);
+            }
+          }
+        });
+        const assembled = await putSupabaseObject(
+          base, serviceKey, session.bucket, session.objectPath,
+          stream, session.contentType, false, session.totalBytes
+        );
+        if (!assembled.ok) {
+          return jsonResponse({
+            ok: false, error: `Could not assemble the final file (HTTP ${assembled.status})`,
+            message: assembled.detail,
+            instructions: ["Staged parts are kept — retry POST /storage/upload/complete", "If the failure repeats, check Supabase Storage write permission for the bucket"]
+          }, 502);
+        }
+        // Best-effort cleanup of staged parts + session; the upload itself
+        // already succeeded, so a cleanup failure must not fail the response.
+        for (let i = 0; i < session.totalChunks; i++) {
+          await deleteChunkedObject(base, serviceKey, session.bucket, chunkedPartPath(session.uploadId, i));
+        }
+        await deleteChunkedObject(base, serviceKey, session.bucket, chunkedSessionPath(session.uploadId));
+        const now = Date.now();
+        const expiresAt = ["post", "reel", "thumbnail"].includes(session.kind) ? now + 10 * 24 * 60 * 60 * 1000 : 0;
+        const publicUrl = `${base}/storage/v1/object/public/${encodeURIComponent(session.bucket)}/${encodeStoragePath(session.objectPath)}`;
+        return jsonResponse({
+          ok: true, success: true, provider: "supabase",
+          bucket: session.bucket, objectPath: session.objectPath,
+          key: `supabase:${session.bucket}/${session.objectPath}`,
+          publicUrl, expiresAt, kind: session.kind,
+          contentType: session.contentType, totalBytes: session.totalBytes
+        }, 201);
+      } catch (error) {
+        return jsonResponse({ ok: false, error: "Chunked upload could not be completed", message: safeError(error) }, 502);
+      }
+    }
+
+    if (request.method === "GET" && path === "/storage/upload/status") {
+      const auth = await authenticateCaller(request, env);
+      if (!auth.ok) return auth.response;
+      try {
+        const config = await readStorageConfig(auth.account);
+        if (!config || config.provider !== "supabase") {
+          return jsonResponse({ ok: false, error: "Supabase is not the active storage provider" }, 409);
+        }
+        const base = normalizeSupabaseBase(config.supabaseUrl);
+        if (!base) return jsonResponse({ ok: false, error: "Invalid Supabase Project URL in app_config/storage" }, 503);
+        const serviceKey = getSupabaseServiceKey(env);
+        if (!serviceKey) return missingServiceKeyResponse();
+
+        const uploadId = String(url.searchParams.get("uploadId") || "").trim();
+        const bucket = String(url.searchParams.get("bucket") || "").trim().toLowerCase();
+        if (!uploadId || !bucket) {
+          return jsonResponse({ ok: false, error: "uploadId and bucket query parameters are required" }, 400);
+        }
+        const session = await readChunkedSession(base, serviceKey, bucket, uploadId);
+        if (!session) return jsonResponse({ ok: false, error: "Chunked upload session not found" }, 404);
+        if (session.ownerUid !== auth.caller.sub && !isAdminCaller(auth.caller, env)) {
+          return jsonResponse({ ok: false, error: "Not allowed to inspect another user's upload" }, 403);
+        }
+        return jsonResponse({
+          ok: true, state: "active", uploadId, bucket, kind: session.kind,
+          objectPath: session.objectPath, totalBytes: session.totalBytes,
+          totalChunks: session.totalChunks, chunkSizeBytes: session.chunkSizeBytes,
+          receivedParts: session.receivedParts,
+          receivedCount: session.receivedParts.length,
+          bytesReceived: chunkedBytesReceived(session)
+        });
+      } catch (error) {
+        return jsonResponse({ ok: false, error: "Upload status could not be read", message: safeError(error) }, 502);
+      }
+    }
+
+    if (request.method === "POST" && path === "/storage/upload/abort") {
+      const auth = await authenticateCaller(request, env);
+      if (!auth.ok) return auth.response;
+      try {
+        const payload = await request.json().catch(() => ({}));
+        const config = await readStorageConfig(auth.account);
+        if (!config || config.provider !== "supabase") {
+          return jsonResponse({ ok: false, error: "Supabase is not the active storage provider" }, 409);
+        }
+        const base = normalizeSupabaseBase(config.supabaseUrl);
+        if (!base) return jsonResponse({ ok: false, error: "Invalid Supabase Project URL in app_config/storage" }, 503);
+        const serviceKey = getSupabaseServiceKey(env);
+        if (!serviceKey) return missingServiceKeyResponse();
+
+        const uploadId = String(payload.uploadId || "").trim();
+        const bucket = String(payload.bucket || "").trim().toLowerCase();
+        if (!uploadId || !bucket) {
+          return jsonResponse({ ok: false, error: "uploadId and bucket are required" }, 400);
+        }
+        const session = await readChunkedSession(base, serviceKey, bucket, uploadId);
+        if (!session) return jsonResponse({ ok: true, aborted: false, alreadyGone: true, uploadId });
+        if (session.ownerUid !== auth.caller.sub && !isAdminCaller(auth.caller, env)) {
+          return jsonResponse({ ok: false, error: "Not allowed to abort another user's upload" }, 403);
+        }
+        for (let i = 0; i < session.totalChunks; i++) {
+          await deleteChunkedObject(base, serviceKey, session.bucket, chunkedPartPath(session.uploadId, i));
+        }
+        await deleteChunkedObject(base, serviceKey, session.bucket, chunkedSessionPath(session.uploadId));
+        return jsonResponse({ ok: true, aborted: true, uploadId });
+      } catch (error) {
+        return jsonResponse({ ok: false, error: "Upload could not be aborted", message: safeError(error) }, 502);
       }
     }
 
@@ -468,6 +815,112 @@ async function readStorageConfig(account) {
   return firestoreGet(account.project_id, "app_config/storage", token);
 }
 
+/**
+ * Shared bucket/kind/permission checks for uploads, used by the chunked
+ * endpoints. The single-shot route keeps its own inline copy so its
+ * behaviour is byte-for-byte unchanged.
+ */
+function validateUploadTarget(config, configured, bucket, kind, requestedName, caller, env) {
+  const activeBucketIds = new Set(configured.buckets.map(item => item.id));
+  if (!activeBucketIds.has(bucket)) {
+    return { ok: false, status: 400, error: "Unknown storage bucket", message: `Configured buckets: ${[...activeBucketIds].join(", ")}.` };
+  }
+  const kindField = MEDIA_KIND_BUCKET_FIELD[kind];
+  const expectedBucket = kindField ? String(config[kindField] || BUCKET_DEFINITIONS.find(item => item.field === kindField)?.defaultId || "") : "";
+  if (expectedBucket && bucket !== expectedBucket) {
+    return { ok: false, status: 400, error: `Upload kind '${kind}' must use the configured '${expectedBucket}' bucket` };
+  }
+  const attachmentBuckets = new Set([config.bucketAvatars || "avatars", config.bucketChatImages || "chat_images", config.bucketVoiceNotes || "voice_notes"]);
+  if (!expectedBucket && (!new Set(["attachment", "avatar", "story", "voice"]).has(kind) || !attachmentBuckets.has(bucket))) {
+    return { ok: false, status: 400, error: "Unsupported upload category/bucket combination" };
+  }
+  const updatesBucket = String(config.bucketUpdates || "updates");
+  const isAdmin = isAdminCaller(caller, env);
+  if ((bucket === updatesBucket || kind === "update") && !isAdmin) {
+    return { ok: false, status: 403, error: "Only the admin can upload app updates" };
+  }
+  if (kind === "update" && !String(requestedName || "").toLowerCase().endsWith(".apk")) {
+    return { ok: false, status: 400, error: "App update uploads must be APK files" };
+  }
+  return { ok: true };
+}
+
+function chunkedSessionPath(uploadId) {
+  return `${CHUNKED_STAGING_PREFIX}/${uploadId}/session.json`;
+}
+
+function chunkedPartPath(uploadId, partIndex) {
+  return `${CHUNKED_STAGING_PREFIX}/${uploadId}/part-${String(partIndex).padStart(6, "0")}`;
+}
+
+function chunkedBytesReceived(session) {
+  return session.receivedParts.reduce((sum, index) => sum + (
+    index === session.totalChunks - 1
+      ? session.totalBytes - index * session.chunkSizeBytes
+      : session.chunkSizeBytes
+  ), 0);
+}
+
+async function readChunkedSession(base, serviceKey, bucket, uploadId) {
+  if (!BUCKET_ID_PATTERN.test(bucket || "")) return null;
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(uploadId || "")) return null;
+  const upstream = await fetch(
+    `${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(chunkedSessionPath(uploadId))}`,
+    { headers: supabaseHeaders(serviceKey) }
+  );
+  if (!upstream.ok) return null;
+  const session = await upstream.json().catch(() => null);
+  return session && typeof session === "object" && Array.isArray(session.receivedParts) ? session : null;
+}
+
+async function writeChunkedSession(base, serviceKey, bucket, session) {
+  const upstream = await fetch(
+    `${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(chunkedSessionPath(session.uploadId))}`,
+    {
+      method: "POST",
+      headers: supabaseHeaders(serviceKey, { "Content-Type": "application/json", "x-upsert": "true" }),
+      body: JSON.stringify(session)
+    }
+  );
+  return upstream.ok;
+}
+
+async function deleteChunkedObject(base, serviceKey, bucket, objectPath) {
+  const upstream = await fetch(
+    `${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(objectPath)}`,
+    { method: "DELETE", headers: supabaseHeaders(serviceKey) }
+  );
+  return upstream.ok || upstream.status === 404;
+}
+
+async function getSupabaseObject(base, serviceKey, bucket, objectPath) {
+  const upstream = await fetch(
+    `${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(objectPath)}`,
+    { headers: supabaseHeaders(serviceKey) }
+  );
+  if (!upstream.ok) return null;
+  return new Uint8Array(await upstream.arrayBuffer());
+}
+
+async function putSupabaseObject(base, serviceKey, bucket, objectPath, body, contentType, upsert, contentLength) {
+  const headers = supabaseHeaders(serviceKey, {
+    "Content-Type": contentType,
+    "x-upsert": upsert ? "true" : "false"
+  });
+  if (Number.isFinite(contentLength)) headers["Content-Length"] = String(contentLength);
+  const upstream = await fetch(
+    `${base}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeStoragePath(objectPath)}`,
+    { method: "POST", headers, body }
+  );
+  if (upstream.ok) return { ok: true, status: upstream.status };
+  return { ok: false, status: upstream.status, detail: await responseDetail(upstream) };
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map(item => item.toString(16).padStart(2, "0")).join("");
+}
+
 function readConfiguredBuckets(config) {
   const buckets = BUCKET_DEFINITIONS.map(definition => ({
     id: String(config?.[definition.field] || definition.defaultId).trim().toLowerCase(),
@@ -653,7 +1106,7 @@ function base64UrlToBytes(value) {
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Part-Sha256",
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
     "Cache-Control": "no-store",
     ...extra

@@ -24,18 +24,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.ebchat.security.TextBackupManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Chat backup control (v5.2): one encrypted file with the chats only, updated in place every
- * time the app goes to the background. Choosing a folder once makes that single file survive an
- * uninstall; after reinstalling, pick the same folder again and press Restore.
+ * Chat backup control (v7): exactly ONE encrypted backup file, updated in place
+ * every time the app goes to the background. Choosing a folder once makes that
+ * single file survive an uninstall; after reinstalling, pick the same folder
+ * again and press Restore.
  */
 @Composable
 fun ChatBackupDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
     val status = remember(tick) { TextBackupManager.status(context) }
+    val myUid = viewModel.currentUserState.collectAsState().value?.uid
+    var health by remember { mutableStateOf<TextBackupManager.BackupHealth?>(null) }
     var busy by remember { mutableStateOf("") }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var cleaning by remember { mutableStateOf(false) }
+    var cleanupMessage by remember { mutableStateOf<String?>(null) }
+
+    // Backup health is read from the single file's header only — never a restore.
+    LaunchedEffect(tick, myUid) {
+        val uid = myUid ?: return@LaunchedEffect
+        health = withContext(Dispatchers.IO) {
+            runCatching { TextBackupManager.verifyBackup(context, uid) }.getOrNull()
+        }
+    }
+
     val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             TextBackupManager.setFolder(context, uri)
@@ -59,16 +81,62 @@ fun ChatBackupDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
                     }
                     IconButton(onClick = { if (busy.isBlank()) onDismiss() }) { Icon(Icons.Default.Close, "Close") }
                 }
+
+                // ---- Big status card -------------------------------------------------
+                val lastAt = health?.lastBackupAt?.takeIf { it > 0 } ?: status.lastBackupAt
+                val sizeBytes = health?.sizeBytes?.takeIf { it > 0 } ?: status.bytes
+                val messageCount = health?.messageCount ?: status.messages
+                val valid = health?.isValid
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background((if (status.folderConnected) Color(0xFF19C37D) else Color(0xFFFFB03A)).copy(alpha = .12f))
-                        .border(1.dp, (if (status.folderConnected) Color(0xFF19C37D) else Color(0xFFFFB03A)).copy(alpha = .45f), RoundedCornerShape(20.dp)).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .background(
+                            when (valid) {
+                                true -> Color(0xFF19C37D).copy(alpha = .12f)
+                                false -> Color(0xFFE53935).copy(alpha = .10f)
+                                null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            when (valid) {
+                                true -> Color(0xFF19C37D).copy(alpha = .45f)
+                                false -> Color(0xFFE53935).copy(alpha = .45f)
+                                null -> MaterialTheme.colorScheme.outline.copy(alpha = .35f)
+                            },
+                            RoundedCornerShape(20.dp)
+                        ).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (status.folderConnected) Icons.Default.VerifiedUser else Icons.Default.Warning, null, tint = if (status.folderConnected) Color(0xFF19C37D) else Color(0xFFFF9D2E), modifier = Modifier.size(18.dp))
+                        Icon(
+                            when (valid) {
+                                true -> Icons.Default.VerifiedUser
+                                false -> Icons.Default.Warning
+                                null -> Icons.Default.Backup
+                            },
+                            null,
+                            tint = when (valid) {
+                                true -> Color(0xFF19C37D)
+                                false -> Color(0xFFE53935)
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Text(if (status.folderConnected) "Survives uninstall" else "Not protected against uninstall yet", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            when (valid) {
+                                true -> "Backup is valid"
+                                false -> "Backup is invalid"
+                                null -> if (lastAt > 0) "Backup status" else "No backup yet"
+                            },
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp
+                        )
+                    }
+                    BackupStatusRow("Last backup", if (lastAt > 0) formatBackupTime(lastAt) else "Never")
+                    BackupStatusRow("Size", if (sizeBytes > 0) Formatter.formatShortFileSize(context, sizeBytes) else "—")
+                    BackupStatusRow("Messages", messageCount.toString())
+                    if (valid == false && health?.reason?.isNotBlank() == true) {
+                        Text(health!!.reason, fontSize = 12.sp, color = Color(0xFFE53935), lineHeight = 16.sp)
                     }
                     Text(
                         if (status.folderConnected) "Saved in: ${status.folderLabel}. The same single file is updated every time — no extra copies."
@@ -76,36 +144,119 @@ fun ChatBackupDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BackupFact("Last backup", if (status.lastBackupAt > 0) relativeTimeLabel(status.lastBackupAt) else "never", Modifier.weight(1f))
-                    BackupFact("Messages", status.messages.toString(), Modifier.weight(1f))
-                    BackupFact("File size", if (status.bytes > 0) Formatter.formatShortFileSize(context, status.bytes) else "—", Modifier.weight(1f))
+
+                // ---- One file only ---------------------------------------------------
+                Text(
+                    "One file only — old backups are cleaned up automatically",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                cleanupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp) }
+
+                // ---- Actions ---------------------------------------------------------
+                Button(
+                    onClick = {
+                        busy = "backup"
+                        viewModel.exportTextBackup { result ->
+                            busy = ""; tick++
+                            Toast.makeText(context, if (result.reason.isBlank()) "Backup saved (${result.itemCount} messages)" else "Backup failed: ${result.reason}", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    enabled = busy.isBlank(), modifier = Modifier.fillMaxWidth(), shape = CircleShape
+                ) {
+                    if (busy == "backup") CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    else { Icon(Icons.Default.Backup, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Back up now") }
                 }
-                Button(onClick = { runCatching { folderLauncher.launch(null) } }, enabled = busy.isBlank(), modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
-                    Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                    Text(if (status.folderConnected) "Change backup folder" else "Choose backup folder")
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { showRestoreConfirm = true },
+                    enabled = busy.isBlank(), modifier = Modifier.fillMaxWidth(), shape = CircleShape
+                ) { Icon(Icons.Default.Restore, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Restore") }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
-                        onClick = { busy = "backup"; viewModel.exportTextBackup { result -> busy = ""; tick++; Toast.makeText(context, if (result.reason.isBlank()) "Backup saved (${result.itemCount} messages)" else "Backup failed: ${result.reason}", Toast.LENGTH_LONG).show() } },
+                        onClick = { runCatching { folderLauncher.launch(null) } },
                         enabled = busy.isBlank(), modifier = Modifier.weight(1f), shape = CircleShape
-                    ) { if (busy == "backup") CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp) else Text("Back up now") }
+                    ) { Text(if (status.folderConnected) "Change backup folder" else "Choose backup folder", fontSize = 12.sp) }
                     OutlinedButton(
-                        onClick = { busy = "restore"; viewModel.restoreTextBackupNow { restored, count, reason -> busy = ""; Toast.makeText(context, if (restored) "Restored $count items" else "Nothing restored: $reason", Toast.LENGTH_LONG).show() } },
-                        enabled = busy.isBlank(), modifier = Modifier.weight(1f), shape = CircleShape
-                    ) { if (busy == "restore") CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp) else Text("Restore") }
+                        onClick = {
+                            val uid = myUid
+                            if (uid == null) {
+                                Toast.makeText(context, "Sign in first to clean up backups", Toast.LENGTH_SHORT).show()
+                                return@OutlinedButton
+                            }
+                            cleaning = true
+                            cleanupMessage = null
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { TextBackupManager.cleanupLegacyBackups(context, uid) }.getOrNull()
+                                }
+                                cleaning = false
+                                tick++
+                                cleanupMessage = if (result == null) {
+                                    "Cleanup failed. Your chats were not touched."
+                                } else if (result.removed == 0 && !result.migrated) {
+                                    "No old backup files found — there is nothing to clean up."
+                                } else {
+                                    buildString {
+                                        append("Removed ${result.removed} old backup file${if (result.removed == 1) "" else "s"}.")
+                                        if (result.migrated) append(" The newest old backup was moved into the single backup file first.")
+                                        append(" Your chats were not touched.")
+                                    }
+                                }
+                            }
+                        },
+                        enabled = busy.isBlank() && !cleaning, modifier = Modifier.weight(1f), shape = CircleShape
+                    ) {
+                        if (cleaning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                        else Text("Clean up old backup files", fontSize = 12.sp)
+                    }
                 }
                 if (status.folderConnected) TextButton(onClick = { TextBackupManager.clearFolder(context); tick++ }, enabled = busy.isBlank()) { Text("Disconnect folder", color = MaterialTheme.colorScheme.error) }
                 Text("Photos, videos and voice files are not part of this backup. The file is encrypted for your account.", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 14.sp)
             }
         }
     }
+
+    // ---- Restore confirmation: restoring replaces the current chats. ---------------
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (busy.isBlank()) showRestoreConfirm = false },
+            icon = { Icon(Icons.Default.Warning, null, tint = Color(0xFFFF9D2E)) },
+            title = { Text("Restore backup?") },
+            text = {
+                Text(
+                    "Restore will replace current chats with the chats from the backup. " +
+                        "Messages on this phone that are not in the backup will be lost. " +
+                        "Back up now first if you want to keep them.",
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRestoreConfirm = false
+                        busy = "restore"
+                        viewModel.restoreTextBackupNow { restored, count, reason ->
+                            busy = ""; tick++
+                            Toast.makeText(context, if (restored) "Restored $count items" else "Nothing restored: $reason", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    enabled = busy.isBlank()
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }, enabled = busy.isBlank()) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
-private fun BackupFact(label: String, value: String, modifier: Modifier) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(vertical = 9.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontWeight = FontWeight.Black, fontSize = 14.sp, maxLines = 1)
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun BackupStatusRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
 }
+
+private fun formatBackupTime(timestamp: Long): String =
+    SimpleDateFormat("d MMM yyyy, h:mm a", Locale.getDefault()).format(Date(timestamp))

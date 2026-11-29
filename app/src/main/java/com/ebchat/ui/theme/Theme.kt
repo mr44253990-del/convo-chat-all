@@ -49,7 +49,9 @@ private val PremiumShapes = Shapes(
 )
 
 private val LightColors = lightColorScheme(
-    primary = AuroraViolet,
+    // v7: AuroraPrimaryLight (#6A45F5, white text 5.55:1) replaces AuroraViolet
+    // (#7C5CFC, 4.38:1 — below WCAG AA). See theme/Color.kt.
+    primary = AuroraPrimaryLight,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE9E3FF),
     onPrimaryContainer = Color(0xFF24134F),
@@ -116,6 +118,74 @@ private fun themedDark(primary: Color, secondary: Color, background: Color, surf
     outline = Color(0xFF9A96A6), outlineVariant = androidx.compose.ui.graphics.lerp(surface, Color.White, .16f)
 )
 
+// ---------------------------------------------------------------------------
+// Convo Glass (v7) — curated theme set.
+//
+// Exactly 6 themes are supported and shown in the picker (see CURATED_THEMES).
+// Every other branch in MyApplicationTheme below is LEGACY: its code is kept
+// working so users who already selected it keep their theme, but it is hidden
+// from the theme picker — do not add new themes here, and do not surface a
+// legacy key in any picker UI. Legacy keys are reachable only by an exact
+// stored themeType string (e.g. from an older install's preferences).
+// ---------------------------------------------------------------------------
+
+/** One of the 6 supported Convo Glass themes. [key] is the stored themeType string. */
+data class CuratedTheme(
+    val key: String,
+    val displayName: String,
+    val isDark: Boolean,
+    val description: String
+)
+
+/** The supported set — the theme picker must show exactly these, in this order. */
+val CURATED_THEMES: List<CuratedTheme> = listOf(
+    CuratedTheme("aurora", "Aurora", isDark = false, "Light violet flagship"),
+    CuratedTheme("midnight", "Midnight", isDark = true, "Deep violet on near-black"),
+    CuratedTheme("amoled black", "AMOLED Black", isDark = true, "Pure black, OLED-friendly"),
+    CuratedTheme("sakura", "Sakura", isDark = true, "Soft pink on plum-black"),
+    CuratedTheme("ocean", "Ocean", isDark = true, "Bright cyan on deep sea"),
+    CuratedTheme("forest", "Forest", isDark = true, "Fresh green on deep moss")
+)
+
+/** Stored themeType keys of the curated set (lowercase). */
+val CURATED_THEME_KEYS: Set<String> = CURATED_THEMES.map { it.key }.toSet()
+
+/** True when [themeType] is one of the 6 curated themes. */
+fun isCuratedTheme(themeType: String): Boolean = themeType.lowercase() in CURATED_THEME_KEYS
+
+/**
+ * Preview-lab sample content for one theme: a sample incoming/outgoing chat
+ * bubble, a sample call tile and a sample profile row, all rendered in that
+ * theme so the picker can show a realistic preview without real user data.
+ */
+data class ThemePreview(
+    val themeKey: String,
+    val displayName: String,
+    val sampleIncomingBubble: String,
+    val sampleOutgoingBubble: String,
+    val sampleCallTitle: String,
+    val sampleCallSubtitle: String,
+    val sampleProfileName: String,
+    val sampleProfileStatus: String,
+    val isDark: Boolean
+)
+
+/** Preview content for [themeKey]; unknown/legacy keys fall back to Aurora. */
+fun themePreview(themeKey: String): ThemePreview {
+    val curated = CURATED_THEMES.firstOrNull { it.key == themeKey.lowercase() }
+    return ThemePreview(
+        themeKey = curated?.key ?: "aurora",
+        displayName = curated?.displayName ?: "Aurora",
+        sampleIncomingBubble = "হ্যালো! কেমন আছো?",
+        sampleOutgoingBubble = "ভালো আছি, তুমি?",
+        sampleCallTitle = "Voice call",
+        sampleCallSubtitle = "Rakibul · 12:34",
+        sampleProfileName = "Rakibul",
+        sampleProfileStatus = "Online",
+        isDark = curated?.isDark ?: false
+    )
+}
+
 @Composable
 fun MyApplicationTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -127,9 +197,13 @@ fun MyApplicationTheme(
     val mode = themeType.lowercase()
     val colors = when (mode) {
         "light" -> LightColors
-        "aurora light" -> LightColors.copy(primary = Color(0xFF765BFF), secondary = Color(0xFF009EC4), tertiary = Color(0xFFE64BAA), background = Color(0xFFF7F5FF), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFEDE9FF))
+        // v7 curated: Aurora is the light flagship (same palette as "aurora light").
+        "aurora" -> LightColors.copy(primary = AuroraPrimaryLight, secondary = Color(0xFF009EC4), tertiary = Color(0xFFE64BAA), background = Color(0xFFF7F5FF), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFEDE9FF))
+        "aurora light" -> LightColors.copy(primary = AuroraPrimaryLight, secondary = Color(0xFF009EC4), tertiary = Color(0xFFE64BAA), background = Color(0xFFF7F5FF), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFEDE9FF))
         "dark" -> DarkColors
         "amoled" -> AmoledColors
+        // v7 curated key; "amoled" stays as a legacy alias for the same scheme.
+        "amoled black" -> AmoledColors
         // Smart follows the device's light/dark schedule and Android wallpaper palette when
         // available; older Android versions fall back to accessible app light/dark palettes.
         "smart" -> if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -188,6 +262,8 @@ fun MyApplicationTheme(
         "orchid noir" -> themedDark(Color(0xFFE2A9FF), Color(0xFF7A5CFF), Color(0xFF0A0514), Color(0xFF1C0F2C)).copy(tertiary = Color(0xFF7EF0FF), primaryContainer = Color(0xFF2C1A4D))
         // Anime & vivid (new)
         "sakura night" -> themedDark(Color(0xFFFF9EC4), Color(0xFFC3A6FF), Color(0xFF120A16), Color(0xFF261729)).copy(tertiary = Color(0xFFFFE3A3), primaryContainer = Color(0xFF5E2A4A), onPrimaryContainer = Color.White)
+        // v7 curated key; "sakura night" stays as a legacy alias for the same scheme.
+        "sakura" -> themedDark(Color(0xFFFF9EC4), Color(0xFFC3A6FF), Color(0xFF120A16), Color(0xFF261729)).copy(tertiary = Color(0xFFFFE3A3), primaryContainer = Color(0xFF5E2A4A), onPrimaryContainer = Color.White)
         "neo tokyo" -> themedDark(Color(0xFFFF4FD8), Color(0xFF00F5FF), Color(0xFF05010F), Color(0xFF160B2C)).copy(tertiary = Color(0xFFFFE066), primaryContainer = Color(0xFF4E1A5E), onPrimaryContainer = Color.White)
         "sunset rooftop" -> themedDark(Color(0xFFFFB067), Color(0xFFC59BFF), Color(0xFF130C1F), Color(0xFF261A36)).copy(tertiary = Color(0xFFFF7AA8), primaryContainer = Color(0xFF5C3A2A), onPrimaryContainer = Color.White)
         "nordic" -> themedDark(Color(0xFF88C0D0), Color(0xFF81A1C1), Color(0xFF242933), Color(0xFF2E3440)).copy(tertiary = Color(0xFFA3BE8C), primaryContainer = Color(0xFF3B4A5C), onPrimaryContainer = Color.White)

@@ -12,11 +12,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.*
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
 import com.ebchat.R
 import androidx.compose.runtime.Immutable
@@ -74,6 +80,29 @@ data class ChatThemeSpec(
 
 /** Background picked from the admin-managed gallery: stored per chat as `image:<https url>`. */
 const val CHAT_IMAGE_THEME_PREFIX = "image:"
+
+// ---------------------------------------------------------------------------
+// Convo Glass (v7) — curated theme set. Mirrors ui.theme.CURATED_THEMES
+// (Aurora, Midnight, AMOLED Black, Sakura, Ocean, Forest). The picker shows
+// only these; every other spec in ChatThemeCatalog.all is LEGACY — still
+// working for chats that already use it, reachable only via the
+// "Legacy themes" collapsible in ChatThemeGallery.
+// ---------------------------------------------------------------------------
+
+/** Display names of the 6 curated Convo Glass themes. */
+val CURATED_THEMES: List<String> =
+    listOf("Aurora", "Midnight", "AMOLED Black", "Sakura", "Ocean", "Forest")
+
+/**
+ * Chat-background specs for the curated themes. AMOLED Black has no separate
+ * chat art — it reuses Midnight's dark background — so this list has 5 specs
+ * covering the 6 curated themes.
+ */
+val CURATED_CHAT_THEMES: List<ChatThemeSpec>
+    get() = ChatThemeCatalog.all.filter { it.name in CURATED_THEMES }
+
+/** True when [name] is one of the 6 curated themes. */
+fun isCuratedChatTheme(name: String): Boolean = name in CURATED_THEMES
 
 fun String.chatImageUrlOrNull(): String? =
     takeIf { it.startsWith(CHAT_IMAGE_THEME_PREFIX) }?.removePrefix(CHAT_IMAGE_THEME_PREFIX)?.takeIf { it.startsWith("https://") }
@@ -355,6 +384,11 @@ fun ChatImagePreviewTile(image: ChatBackgroundImage, selected: Boolean, locked: 
 /**
  * Full chat theme gallery: built-in themes grouped by mood plus admin-managed photo
  * backgrounds. Used by the chat screen picker and by Settings → Chat backgrounds.
+ *
+ * v7 (Convo Glass): the picker shows only the 6 curated themes up front. All
+ * other themes are legacy — still selectable, but only inside the collapsed
+ * "Legacy themes" section below, so existing chats keep working without
+ * cluttering the picker. Admin photo backgrounds are not themes and stay visible.
  */
 @Composable
 fun ChatThemeGallery(
@@ -365,6 +399,9 @@ fun ChatThemeGallery(
     onLocked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showLegacy by remember { mutableStateOf(false) }
+    val curated = CURATED_CHAT_THEMES
+    val legacy = ChatThemeCatalog.all.filter { it.name !in CURATED_THEMES }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(96.dp),
         modifier = modifier,
@@ -380,24 +417,66 @@ fun ChatThemeGallery(
                 ChatImagePreviewTile(image, selected == value, locked) { if (locked) onLocked() else onSelect(value) }
             }
         }
-        ChatThemeCatalog.categories().forEach { category ->
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                GallerySectionTitle(category, when (category) {
-                    "Scenes" -> "Full-screen artwork with liquid glass and neon bubbles"
-                    "Classic" -> "Smooth gradients"
-                    "Glass & texture" -> "Soft glass effects and patterns"
-                    "Fresh & bright" -> "Light and airy"
-                    "Mood & pattern" -> "Bold textures with personality"
-                    "New" -> "Fresh themes added in Convo 4.3.5"
-                    "Textures" -> "Hand-drawn vector patterns"
-                    else -> "Exclusive to Convo Premium"
-                })
-            }
-            items(ChatThemeCatalog.all.filter { it.category == category }, key = { it.name }) { spec ->
-                val locked = spec.premium && !premiumActive
-                ChatThemePreviewTile(spec, selected == spec.name, locked) { if (locked) onLocked() else onSelect(spec.name) }
+        item(span = { GridItemSpan(maxLineSpan) }) { GallerySectionTitle("Curated themes", "The 6 Convo Glass themes") }
+        items(curated, key = { it.name }) { spec ->
+            val locked = spec.premium && !premiumActive
+            ChatThemePreviewTile(spec, selected == spec.name, locked) { if (locked) onLocked() else onSelect(spec.name) }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            LegacyThemesToggle(expanded = showLegacy, count = legacy.size) { showLegacy = !showLegacy }
+        }
+        if (showLegacy) {
+            ChatThemeCatalog.categories().forEach { category ->
+                val legacyInCategory = ChatThemeCatalog.all.filter { it.category == category && it.name !in CURATED_THEMES }
+                if (legacyInCategory.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        GallerySectionTitle(category, when (category) {
+                            "Scenes" -> "Full-screen artwork with liquid glass and neon bubbles"
+                            "Classic" -> "Smooth gradients"
+                            "Glass & texture" -> "Soft glass effects and patterns"
+                            "Fresh & bright" -> "Light and airy"
+                            "Mood & pattern" -> "Bold textures with personality"
+                            "New" -> "Fresh themes added in Convo 4.3.5"
+                            "Textures" -> "Hand-drawn vector patterns"
+                            else -> "Exclusive to Convo Premium"
+                        })
+                    }
+                    items(legacyInCategory, key = { it.name }) { spec ->
+                        val locked = spec.premium && !premiumActive
+                        ChatThemePreviewTile(spec, selected == spec.name, locked) { if (locked) onLocked() else onSelect(spec.name) }
+                    }
+                }
             }
         }
+    }
+}
+
+/** Collapsible header for the legacy theme section of the picker. */
+@Composable
+private fun LegacyThemesToggle(expanded: Boolean, count: Int, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "Legacy themes ($count)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            if (expanded) "Hide" else "Show",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Icon(
+            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "Hide legacy themes" else "Show legacy themes",
+            tint = MaterialTheme.colorScheme.primary
+        )
     }
 }
 
