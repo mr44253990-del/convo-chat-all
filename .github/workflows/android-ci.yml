@@ -98,7 +98,9 @@ jobs:
       - name: Run release unit tests (incl. AppLaunchTest)
         # The debug variant is disabled in app/build.gradle.kts, so there is no
         # testDebugUnitTest task — release unit tests are the CI gate.
-        run: ./gradlew --no-daemon :app:testReleaseUnitTest
+        # AGP 9's unit-test task is not configuration-cache serializable, so this
+        # one invocation opts out (the compile step above still uses the cache).
+        run: ./gradlew --no-daemon --no-configuration-cache :app:testReleaseUnitTest
 
   release-arm64:
     needs: validate
