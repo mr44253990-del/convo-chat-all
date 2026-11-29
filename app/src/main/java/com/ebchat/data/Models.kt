@@ -27,6 +27,10 @@ data class User(
     val premiumApprovedAt: Long = 0L,
     val premiumTrialClaimed: Boolean = false,
     val premiumSource: String = "",
+    /** v7.1 Phase F — Premium profile music: one audio-library track shown on the profile. */
+    val profileMusicUrl: String = "",
+    val profileMusicTitle: String = "",
+    val profileMusicArtist: String = "",
     val coverScale: Float = 1f,
     val coverOffsetY: Float = 0f,
     val profileHidden: Boolean = false,

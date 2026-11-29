@@ -327,29 +327,33 @@ class MainActivity : FragmentActivity() {
         androidx.core.content.ContextCompat.registerReceiver(this, screenOffReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         enableEdgeToEdge()
 
-        // Configure standard Coil cache so images (like profile pics) are cached aggressively offline
-        val imageLoader = ImageLoader.Builder(this)
-            // v5.5: animated GIF and animated WebP play everywhere (chats, posts, stories).
-            .components {
-                if (Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
-            }
-            .memoryCache {
-                MemoryCache.Builder(this)
-                    // Avoid letting image cache consume a quarter of RAM on
-                    // entry-level devices while keeping recent avatars warm.
-                    .maxSizePercent(0.15)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(this.cacheDir.resolve("image_cache"))
-                    .maxSizePercent(0.10) // Use up to 10% of disk space for images
-                    .build()
-            }
-            .respectCacheHeaders(false) // Force caching regardless of server headers so offline mode works perfectly
-            .crossfade(true)
-            .build()
-        Coil.setImageLoader(imageLoader)
+        // Configure standard Coil cache so images (like profile pics) are cached aggressively offline.
+        // v7.1 Phase F (§8.3, plan §1.5): guarded — if the custom loader ever fails
+        // to build, the app keeps the default loader instead of crashing on launch.
+        runCatching {
+            val imageLoader = ImageLoader.Builder(this)
+                // v5.5: animated GIF and animated WebP play everywhere (chats, posts, stories).
+                .components {
+                    if (Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
+                }
+                .memoryCache {
+                    MemoryCache.Builder(this)
+                        // Avoid letting image cache consume a quarter of RAM on
+                        // entry-level devices while keeping recent avatars warm.
+                        .maxSizePercent(0.15)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(this.cacheDir.resolve("image_cache"))
+                        .maxSizePercent(0.10) // Use up to 10% of disk space for images
+                        .build()
+                }
+                .respectCacheHeaders(false) // Force caching regardless of server headers so offline mode works perfectly
+                .crossfade(true)
+                .build()
+            Coil.setImageLoader(imageLoader)
+        }.onFailure { android.util.Log.w("MainActivity", "Custom Coil loader failed, using default: ${it.javaClass.simpleName}") }
 
         setContent {
             val currentTheme by viewModel.themeState.collectAsState()

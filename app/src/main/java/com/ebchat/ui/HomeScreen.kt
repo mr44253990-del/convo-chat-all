@@ -29,7 +29,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -318,8 +317,9 @@ fun HomeScreen(
     var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
     val premiumWelcomeKey = currentUser?.takeIf { it.isPremium && (it.premiumPlan == "lifetime" || it.premiumUntil > System.currentTimeMillis()) && it.premiumApprovedAt > 0 }?.let { "premium_${it.premiumApprovedAt}" }
     var showPremiumWelcome by remember(premiumWelcomeKey) { mutableStateOf(premiumWelcomeKey != null && !context.getSharedPreferences("convo_premium_welcome", Context.MODE_PRIVATE).getBoolean(premiumWelcomeKey, false)) }
-    val upsellPrefs = remember { context.getSharedPreferences("convo_premium_upsell", Context.MODE_PRIVATE) }
-    var showPremiumUpsell by remember(currentUser?.uid, flagshipConfig.premiumUpsellEnabled) { mutableStateOf(currentUser != null && currentUser?.isPremium != true && flagshipConfig.premiumUpsellEnabled && !upsellPrefs.getBoolean("dismissed_${currentUser?.uid}", false)) }
+    // v7.1 Phase F (§8.4): promo at most once per 3 days — dismissing or opening
+    // it both count as "shown" (see PremiumUpsell).
+    var showPremiumUpsell by remember(currentUser?.uid, flagshipConfig.premiumUpsellEnabled) { mutableStateOf(PremiumUpsell.shouldShow(context, currentUser?.uid.orEmpty(), flagshipConfig.premiumUpsellEnabled, currentUser?.isPremium == true)) }
 
     LaunchedEffect(openActivitySignal) {
         if (openActivitySignal > 0L) {
@@ -1069,45 +1069,77 @@ fun HomeScreen(
                             LazyColumn(
                                 state = chatListState,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    // v6.0: swipe left/right on the list to switch filters.
-                                    .pointerInput(chatFilter) {
-                                        var acc = 0f
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { acc = 0f },
-                                            onHorizontalDrag = { change, amount -> change.consume(); acc += amount },
-                                            onDragEnd = {
-                                                if (kotlin.math.abs(acc) > 140f) {
-                                                    val order = listOf("all", "unread", "archived", "locked")
-                                                    val i = order.indexOf(chatFilter).coerceAtLeast(0)
-                                                    chatFilter = order[(i + if (acc < 0f) 1 else order.size - 1) % order.size]
-                                                    // Keep the folder tabs in sync with the swipe filter.
-                                                    chatFolder = when (chatFilter) {
-                                                        "unread" -> ChatFolder.UNREAD
-                                                        "archived" -> ChatFolder.ARCHIVED
-                                                        else -> ChatFolder.ALL
-                                                    }
-                                                    Toast.makeText(context, "Filter: " + chatFilter.replaceFirstChar { it.uppercase() }, Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        )
-                                    },
+                                    .weight(1f),
+                                // v7.1 Phase F: the list-level horizontal drag that switched
+                                // filters is gone — horizontal swipes now belong to each chat
+                                // row (right = Pin, left = Archive). Folder tabs switch filters.
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
                                 items(displayedChatUsers.sortedByDescending { ConversationPrefs.isPinned(context, it.uid) }, key = { it.uid }) { user ->
                                     val hasActiveStory = stories.any { it.senderId == user.uid }
-                                    ChatConversationUserItem(
-                                        user = user,
-                                        viewModel = viewModel,
-                                        hasActiveStory = hasActiveStory,
-                                        isMuted = user.uid in mutedUsers,
-                                        onSelect = { onUserSelected(user) },
-                                        onLongPress = {
-                                            selectedChatForMenu = user
-                                            showChatActionMenu = true
+                                    val isArchivedRow = ConversationPrefs.isArchived(context, user.uid)
+                                    // v7.1 Phase F (§8.2): swipe right = Pin/Unpin, swipe left =
+                                    // Archive/Unarchive. The action runs and the row snaps back;
+                                    // Mute stays in the long-press menu.
+                                    val dismissState = rememberSwipeToDismissBoxState(
+                                        confirmValueChange = { value ->
+                                            when (value) {
+                                                SwipeToDismissBoxValue.StartToEnd -> {
+                                                    val pinned = !ConversationPrefs.isPinned(context, user.uid)
+                                                    ConversationPrefs.setPinned(context, user.uid, pinned)
+                                                    Toast.makeText(context, if (pinned) "Pinned" else "Unpinned", Toast.LENGTH_SHORT).show()
+                                                    false
+                                                }
+                                                SwipeToDismissBoxValue.EndToStart -> {
+                                                    ConversationPrefs.setArchived(context, user.uid, !isArchivedRow)
+                                                    Toast.makeText(context, if (isArchivedRow) "Chat restored" else "Chat archived", Toast.LENGTH_SHORT).show()
+                                                    false
+                                                }
+                                                else -> false
+                                            }
                                         }
                                     )
+                                    SwipeToDismissBox(
+                                        state = dismissState,
+                                        backgroundContent = {
+                                            val direction = dismissState.targetValue
+                                            if (direction != SwipeToDismissBoxValue.Settled) {
+                                                val isPin = direction == SwipeToDismissBoxValue.StartToEnd
+                                                Box(
+                                                    Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))
+                                                        .background(if (isPin) Color(0xFF2F80ED) else Color(0xFF5E35B1))
+                                                        .padding(horizontal = 20.dp),
+                                                    contentAlignment = if (isPin) Alignment.CenterStart else Alignment.CenterEnd
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(if (isPin) Icons.Default.PushPin else Icons.Default.Archive, null, tint = Color.White)
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(
+                                                            if (isPin) {
+                                                                if (ConversationPrefs.isPinned(context, user.uid)) "Unpin" else "Pin"
+                                                            } else {
+                                                                if (isArchivedRow) "Unarchive" else "Archive"
+                                                            },
+                                                            color = Color.White, fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        ChatConversationUserItem(
+                                            user = user,
+                                            viewModel = viewModel,
+                                            hasActiveStory = hasActiveStory,
+                                            isMuted = user.uid in mutedUsers,
+                                            onSelect = { onUserSelected(user) },
+                                            onLongPress = {
+                                                selectedChatForMenu = user
+                                                showChatActionMenu = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3067,8 +3099,10 @@ fun HomeScreen(
                 }
             }
         } },
-        confirmButton = { Button(onClick = { showPremiumUpsell = false; onPremium() }) { Text(tr("View Premium")) } },
-        dismissButton = { TextButton(onClick = { currentUser?.uid?.let { upsellPrefs.edit().putBoolean("dismissed_$it", true).apply() }; showPremiumUpsell = false }) { Text("Skip forever") } }
+        // v7.1 Phase F: "Not now" snoozes for 3 days (PremiumUpsell); opening the
+        // page counts as shown too.
+        confirmButton = { Button(onClick = { currentUser?.uid?.let { PremiumUpsell.markShown(context, it) }; showPremiumUpsell = false; onPremium() }) { Text(tr("View Premium")) } },
+        dismissButton = { TextButton(onClick = { currentUser?.uid?.let { PremiumUpsell.markShown(context, it) }; showPremiumUpsell = false }) { Text(tr("Not now")) } }
     )
 
     if (showPremiumWelcome) currentUser?.let { premiumUser ->
@@ -5173,10 +5207,18 @@ fun ChatConversationUserItem(
         ) {
             // User Avatar bubble with online indicator badge
             Box(contentAlignment = Alignment.BottomEnd) {
+                // v7.1 Phase F: Premium users get an animated gold ring; a story ring
+                // still wins when the user has an unseen story.
+                val premiumRing = premiumRingBorder(user.isPremiumActive(), rememberReducedMotion())
                 val storyModifier = if (hasActiveStory) {
                     Modifier
                         .size(56.dp)
                         .border(2.5.dp, Brush.linearGradient(listOf(Color(0xFFFF6FB5), Color(0xFFFFB25A), Color(0xFF8B7BFF))), CircleShape)
+                        .padding(3.dp)
+                } else if (user.isPremiumActive()) {
+                    Modifier
+                        .size(56.dp)
+                        .then(premiumRing)
                         .padding(3.dp)
                 } else {
                     Modifier

@@ -211,6 +211,11 @@ fun PhoneVerifyPanel(
     var countdown by remember { mutableIntStateOf(0) }
     var sentTo by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(countdown) { if (countdown > 0) { delay(1000); countdown -= 1 } }
+    // v7.1 Phase F: a wrong code clears the field so the user retypes from scratch
+    // instead of editing a stale 6-digit code.
+    LaunchedEffect(externalError) {
+        if (externalError?.contains("Wrong code", ignoreCase = true) == true) code = ""
+    }
 
     fun send(resend: Boolean) {
         val e164 = PhoneNumbers.normalize(number, cc)

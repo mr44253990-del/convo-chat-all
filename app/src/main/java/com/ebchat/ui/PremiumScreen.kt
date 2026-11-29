@@ -39,6 +39,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.Build
 import com.ebchat.data.User
+import com.ebchat.data.AudioTrack
+import com.ebchat.data.FlagshipConfig
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -99,6 +101,8 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
 
     val ink = MaterialTheme.colorScheme.onSurface
     var openFaq by remember { mutableIntStateOf(-1) }
+    // v7.1 Phase F: Premium profile music picker (audio library, ModalBottomSheet).
+    var showProfileMusicPicker by remember { mutableStateOf(false) }
     val monthlyEquivalentYearly = if (config.premiumYearlyPrice > 0) config.premiumYearlyPrice / 12 else 0
     val yearlySavePercent = if (config.premiumMonthlyPrice > 0 && config.premiumYearlyPrice > 0)
         (100 - (config.premiumYearlyPrice * 100) / (config.premiumMonthlyPrice * 12)).coerceAtLeast(0) else 0
@@ -107,6 +111,10 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
     Scaffold(modifier = Modifier.modernBackdrop(), containerColor = Color.Transparent, topBar = { TopAppBar(colors = modernTopBarColors(), title = { ModernTitle("Convo Chat Premium", if (activePremium) "Active" else "Unlock every feature") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item { PremiumHero(activePremium, me, heroGlow) }
+            // v7.1 Phase F (§8.4): what you get + price + trial, at a glance — the
+            // essentials on one screen before the long details below.
+            item { PremiumAtAGlanceCard(config) }
+            item { PremiumTrialCard(me, activePremium) }
             // v5.2: rotating benefit spotlight, smart plan picker and a shelf of smart tools.
             item { PremiumSpotlightCard() }
             if (!activePremium) item { PremiumSavingsCard(config.premiumMonthlyPrice, config.premiumYearlyPrice, config.premiumLifetimePrice) }
@@ -139,6 +147,13 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
                         PremiumActionCard(Icons.Default.MusicNote, if (customRingtoneSet) "Change custom call ringtone" else "Set custom call ringtone", if (customRingtoneSet) "Custom tone active • tap to change" else "Use any song or tone for incoming calls", Color(0xFFE64DAB)) {
                             ringtonePicker.launch(arrayOf("audio/*"))
                         }
+                        // v7.1 Phase F (§8.4): Premium profile music from the audio library.
+                        PremiumActionCard(
+                            Icons.Default.LibraryMusic,
+                            if (me?.profileMusicUrl.isNullOrBlank()) "Set profile music" else "Profile music: ${me?.profileMusicTitle}",
+                            if (me?.profileMusicUrl.isNullOrBlank()) "A song from the audio library, played on your profile" else "Playing on your profile • tap to change",
+                            Color(0xFF7C4DFF)
+                        ) { showProfileMusicPicker = true }
                         if (customRingtoneSet) TextButton(onClick = { premiumPrefs.edit().remove("premium_ringtone_uri").apply(); customRingtoneSet = false }, modifier = Modifier.fillMaxWidth()) { Text("Use device default ringtone") }
                         Card(shape = RoundedCornerShape(22.dp)) {
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -234,6 +249,13 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
                                 Spacer(Modifier.width(6.dp))
                                 Text("টাকা পাঠানোর তথ্য Admin যাচাই করবেন। অনুমোদনের আগে Premium চালু হবে না। একই Transaction ID পুনরায় ব্যবহার করবেন না।", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Row(verticalAlignment = Alignment.Top) {
+                                Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                // v7.1 Phase F: Stripe does not operate in Bangladesh, so payment
+                                // is manual bKash/Nagad/Rocket + admin verification — no card needed.
+                                Text("Stripe বাংলাদেশে চলে না — তাই bKash/Nagad/Rocket-এ ম্যানুয়াল Send Money করতে হয়। Admin TrxID যাচাই করে Premium চালু করেন।", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -255,6 +277,77 @@ fun PremiumScreen(viewModel: ChatViewModel, onBack: () -> Unit, onChatAdmin: (Us
                 Spacer(Modifier.height(20.dp))
             }
         }
+        // v7.1 Phase F: profile music picker (self-contained bottom sheet).
+        if (showProfileMusicPicker) {
+            val currentTrack = me?.takeIf { it.profileMusicUrl.isNotBlank() }?.let {
+                AudioTrack(title = it.profileMusicTitle, artist = it.profileMusicArtist, url = it.profileMusicUrl)
+            }
+            PostMusicPicker(
+                config = config,
+                initialTrack = currentTrack,
+                onAttach = { track ->
+                    viewModel.setProfileMusic(track) { ok, message ->
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        if (ok) showProfileMusicPicker = false
+                    }
+                },
+                onDetach = {
+                    viewModel.clearProfileMusic { _, message ->
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        showProfileMusicPicker = false
+                    }
+                },
+                onDismiss = { showProfileMusicPicker = false }
+            )
+        }
+    }
+}
+
+/** v7.1 Phase F (§8.4): one compact card — what you get, price in BDT, trial. */
+@Composable
+private fun PremiumAtAGlanceCard(config: FlagshipConfig) {
+    Card(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("এক নজরে", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+            Text("Verified ব্যাজ • কাস্টম চ্যাট থিম • অ্যানিমেটেড প্রোফাইল রিং • প্রোফাইল মিউজিক • স্টোরি স্পটলাইট • অগ্রাধিকার সাপোর্ট", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("শুরু ", fontSize = 13.sp)
+                Text("৳${config.premiumMonthlyPrice}", fontWeight = FontWeight.Black, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+                Text("/মাস", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                Text("১৪ দিন ফ্রি ট্রায়াল", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF2E7D32))
+            }
+            Text("bKash / Nagad / Rocket-এ ম্যানুয়াল পেমেন্ট — Admin যাচাই করে চালু করেন।", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** v7.1 Phase F: the 14-day trial, stated plainly — active, used up, or automatic on signup. */
+@Composable
+private fun PremiumTrialCard(me: User?, activePremium: Boolean) {
+    val isTrial = activePremium && me?.premiumPlan == "trial"
+    val daysLeft = if (isTrial) (((me?.premiumUntil ?: 0L) - System.currentTimeMillis()).coerceAtLeast(0L) / 86_400_000L + 1).toInt() else 0
+    Card(
+        shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f))
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFF6B4EFF), Color(0xFFE64DAB)))), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.CardGiftcard, null, tint = Color.White)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("১৪ দিনের ফ্রি ট্রায়াল", fontWeight = FontWeight.ExtraBold)
+                Text(
+                    when {
+                        isTrial -> "আপনার ট্রায়াল চলছে — আর $daysLeft দিন বাকি। শেষ হলে নিচের প্ল্যান থেকে Premium নিন।"
+                        me?.premiumTrialClaimed == true -> "আপনার একবারের ট্রায়াল শেষ হয়েছে — নিচের প্ল্যান থেকে Premium নিন।"
+                        else -> "নতুন অ্যাকাউন্ট খুললেই ট্রায়াল আপনা-আপনি চালু হয় — কোনো কার্ড লাগে না, একবারই পাওয়া যায়।"
+                    },
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -272,10 +365,17 @@ private val PREMIUM_PERKS = listOf(
     PremiumPerk(Icons.Default.MusicNote, "Custom ringtone", "নিজের ringtone/ringback", Color(0xFF00897B)),
     PremiumPerk(Icons.Default.Videocam, "Call recording", "সম্মতিসহ call recording ও screenshot", Color(0xFF546E7A)),
     PremiumPerk(Icons.Default.Wallpaper, "Exclusive looks", "Premium chat theme ও animated cover", Color(0xFF8E24AA)),
-    PremiumPerk(Icons.Default.Bolt, "Fast lane", "Upload ও AI request-এ অগ্রাধিকার", Color(0xFFF4511E))
+    PremiumPerk(Icons.Default.Bolt, "Fast lane", "Upload ও AI request-এ অগ্রাধিকার", Color(0xFFF4511E)),
+    // v7.1 Phase F (§8.4): actually shipped in this phase (ring) or already gated
+    // to Premium elsewhere (spotlight) — see docs/V71-PHASE-F.md for what is not
+    // here yet (HD/offline reels, upload priority need the Phase C/E merges).
+    PremiumPerk(Icons.Default.AutoAwesome, "Animated profile ring", "চ্যাটে সোনালি অ্যানিমেটেড রিং", Color(0xFFFFB300)),
+    PremiumPerk(Icons.Default.LibraryMusic, "Profile music", "প্রোফাইলে নিজের গান", Color(0xFF7C4DFF)),
+    PremiumPerk(Icons.Default.Highlight, "Story spotlight", "স্টোরি ২৪ ঘণ্টা হাইলাইট, সপ্তাহে ১ বার", Color(0xFFFF7043))
 )
 
 private val PREMIUM_FAQ = listOf(
+    "ফ্রি ট্রায়াল কীভাবে পাব?" to "নতুন অ্যাকাউন্ট খুললেই ১৪ দিনের ফ্রি ট্রায়াল আপনা-আপনি চালু হয় — কোনো কার্ড বা পেমেন্ট লাগে না, একবারই পাওয়া যায়। ট্রায়াল শেষ হলে Premium বন্ধ হয়ে যায়, চ্যাট ও ডেটা ঠিক থাকে।",
     "কতক্ষণে Premium চালু হয়?" to "Transaction ID জমা দেওয়ার পর Admin যাচাই করে অনুমোদন দিলেই চালু হয় — সাধারণত কয়েক ঘণ্টার মধ্যে। চালু হলে notification পাবেন।",
     "ভুল Transaction ID দিলে কী হবে?" to "Request বাতিল হতে পারে। সঠিক TrxID দিয়ে আবার request করুন অথবা Admin-কে message করুন।",
     "মেয়াদ শেষ হলে কী হয়?" to "মাসিক/বার্ষিক plan শেষ হলে Premium ফিচার বন্ধ হয়ে যায়; আপনার চ্যাট ও ডেটা সব ঠিক থাকে। Lifetime কখনো শেষ হয় না।"
@@ -329,7 +429,7 @@ private fun PremiumHero(activePremium: Boolean, me: User?, glow: Float) {
                     Text("$left দিন বাকি", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             } else {
-                Text("Verified badge, AI priority, custom ringtone ও আরও ১০টি সুবিধা", color = Color.White.copy(alpha = .9f), textAlign = TextAlign.Center, fontSize = 13.sp)
+                Text("Verified badge, AI priority, custom ringtone, profile music ও আরও সুবিধা", color = Color.White.copy(alpha = .9f), textAlign = TextAlign.Center, fontSize = 13.sp)
             }
         }
     }
@@ -452,6 +552,8 @@ private fun PremiumComparisonCard() {
         Triple("Chat, calls, stories", true, true), Triple("Verified Premium badge", false, true),
         Triple("Premium chat themes & covers", false, true), Triple("AI priority & smart tools", false, true),
         Triple("Custom call ringtone", false, true), Triple("Anonymous story preview", false, true),
+        Triple("Animated profile ring", false, true), Triple("Profile music", false, true),
+        Triple("Story spotlight", false, true),
         Triple("Direct Admin support", false, true)
     )
     Card(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
