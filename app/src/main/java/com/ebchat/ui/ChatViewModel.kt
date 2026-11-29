@@ -759,6 +759,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         listenFlagshipControl()
         listenStorageRoutingConfig()
         registerNetworkCallback(application)
+        // v7 wiring: once the Storage Worker URL is known, restore any
+        // resumable upload that was interrupted by a process kill as PAUSED
+        // (nothing auto-restarts without the user — see docs/UPLOADS-V7.md).
+        viewModelScope.launch {
+            _storageRoutingConfig.first { it.storageWorkerUrl.isNotBlank() }
+            runCatching { resumableManager()?.restoreInterruptedUploads() }
+        }
     }
 
     private fun registerNetworkCallback(context: Context) {
@@ -3753,6 +3760,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         fileName: String? = null,
         fileMimeType: String? = null,
         fileSize: Long? = null,
+        viewOnce: Boolean = false,
         replyToId: String? = null,
         replyToText: String? = null,
         replyToSenderName: String? = null,
@@ -3804,6 +3812,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             voiceDurationSec = voiceDurationSec,
             fileUrl = fileUrl, remoteFileUrl = fileUrl, fileName = fileName,
             fileMimeType = fileMimeType, fileSize = fileSize,
+            viewOnce = viewOnce,
             deliveredToRecipient = false,
             expiresAt = outgoingExpiryAt(sentAt)
         )
@@ -4058,6 +4067,163 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         
         messageRef.removeValue()
         if (CloudMessageStore.enabled.value) viewModelScope.launch { CloudMessageStore.delete(chatId, listOf(messageId)) }
+    }
+
+    // ---- v7 smart features: persist an already-transformed Message copy ----
+    // (MessageActions.applyEdit / applyDeleteForEveryone / markViewOnceOpened /
+    // withTranslation all return a copy; this writes that copy to RTDB + the
+    // local Room cache and updates the in-memory list optimistically. The
+    // plain-text edit path still goes through editMessage(), which also keeps
+    // editHistory and the CloudMessageStore in sync.)
+
+    /** Persists a full [Message] copy (edit / delete-for-everyone / view-once / translation). */
+    fun updateMessage(message: Message, recipientUid: String? = null) {
+        val chatId = activeChatId ?: recipientUid?.let { chatIdWith(it) } ?: return
+        _chatMessagesState.value = _chatMessagesState.value.map { if (it.messageId == message.messageId) message else it }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { cacheDao.insertMessage(CachedMessage.fromMessage(message, chatId)) }
+        }
+        getDatabaseInstance().getReference("chats").child(chatId).child("messages")
+            .child(message.messageId).setValue(message)
+    }
+
+    /** Delete for everyone (v7): clears the body/media, keeps a "deleted" placeholder. */
+    fun deleteMessageForEveryone(recipientUid: String, message: Message) {
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val deleted = MessageActions.applyDeleteForEveryone(message, System.currentTimeMillis(), currentUid) ?: return
+        updateMessage(deleted, recipientUid)
+        if (CloudMessageStore.enabled.value) {
+            chatIdWith(recipientUid)?.let { chatId ->
+                viewModelScope.launch { CloudMessageStore.delete(chatId, listOf(message.messageId)) }
+            }
+        }
+    }
+
+    /** Delete for me (v7): local only — the server copy is untouched. */
+    fun hideMessageForMe(messageId: String) {
+        _chatMessagesState.value = _chatMessagesState.value.filterNot { it.messageId == messageId }
+    }
+
+    /** View-once opened (v7): strips the media URL from the stored message BEFORE the viewer shows it. */
+    fun markViewOnceOpened(recipientUid: String, message: Message): Message? {
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return null
+        val opened = MessageActions.markViewOnceOpened(message, System.currentTimeMillis()) ?: return null
+        updateMessage(opened, recipientUid)
+        return opened
+    }
+
+    // ---- v7 resumable uploads (docs/UPLOADS-V7.md) ----
+    // No client-side size limit: files go up in 8 MiB chunks with pause /
+    // resume / retry. Falls back to the single-shot path when the Storage
+    // Worker is not configured (or the file size is unknown).
+
+    private val _resumableProgress = MutableStateFlow<Map<String, UploadProgress>>(emptyMap())
+    /** Live progress for every resumable upload, keyed by job id. */
+    val resumableUploads: StateFlow<Map<String, UploadProgress>> = _resumableProgress.asStateFlow()
+    private var resumableManagerUrl: String? = null
+    private var resumableManagerInstance: ResumableUploadManager? = null
+    /** jobId -> recipient uid, so ChatScreen can show a job only in its own chat. */
+    private val resumableJobRecipients = ConcurrentHashMap<String, String>()
+    /** jobId -> (recipient, fileName, mime, size, viewOnce); consumed once on DONE. */
+    private val resumableJobContext = ConcurrentHashMap<String, ResumableJobContext>()
+    private val resumableCompleted = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    private data class ResumableJobContext(
+        val recipient: User,
+        val fileName: String,
+        val mime: String,
+        val size: Long,
+        val viewOnce: Boolean
+    )
+
+    private suspend fun currentIdToken(): String? {
+        val user = FirebaseAuth.getInstance().currentUser ?: return null
+        return runCatching {
+            withContext(Dispatchers.IO) { Tasks.await(user.getIdToken(false)) }.token
+        }.getOrNull()
+    }
+
+    /** One manager per Storage Worker URL; recreated if the admin changes the URL. */
+    fun resumableManager(): ResumableUploadManager? {
+        val url = _storageRoutingConfig.value.storageWorkerUrl.trim().trimEnd('/')
+        if (url.isBlank()) return null
+        if (resumableManagerInstance == null || resumableManagerUrl != url) {
+            resumableManagerUrl = url
+            val manager = ResumableUploadManager(
+                context = getApplication(),
+                storageWorkerBaseUrl = url,
+                idTokenProvider = { currentIdToken() }
+            )
+            resumableManagerInstance = manager
+            viewModelScope.launch { manager.progress.collect { _resumableProgress.value = it } }
+        }
+        return resumableManagerInstance
+    }
+
+    /** Which chat a resumable job belongs to (recipient uid), or null if unknown. */
+    fun resumableJobRecipient(jobId: String): String? = resumableJobRecipients[jobId]
+
+    fun pauseResumableUpload(jobId: String) {
+        viewModelScope.launch { runCatching { resumableManager()?.pause(jobId) } }
+    }
+
+    fun resumeResumableUpload(jobId: String) {
+        viewModelScope.launch { runCatching { resumableManager()?.resume(jobId) } }
+    }
+
+    fun retryResumableUpload(jobId: String) {
+        viewModelScope.launch { runCatching { resumableManager()?.retry(jobId) } }
+    }
+
+    fun cancelResumableUpload(jobId: String) {
+        viewModelScope.launch {
+            runCatching { resumableManager()?.cancel(jobId) }
+            resumableJobRecipients.remove(jobId)
+            resumableJobContext.remove(jobId)
+        }
+    }
+
+    /**
+     * Sends a file attachment through the resumable uploader. Progress is
+     * published on [resumableUploads] and rendered by ChatScreen as a
+     * ResumableUploadBubble (pause / resume / retry / cancel). On DONE the
+     * message is sent with the assembled public URL — exactly once.
+     */
+    fun sendResumableFile(uri: Uri, fileName: String, contentType: String, contentLength: Long, recipient: User, viewOnce: Boolean = false) {
+        val manager = resumableManager()
+        if (manager == null || contentLength <= 0L) {
+            // Storage Worker not configured (or size unknown): existing
+            // single-shot path, with its outgoing bubble + Retry.
+            val upId = startOutgoingUpload("file", fileName, contentLength)
+            fun attempt() {
+                uploadUriToSupabase(uri, fileName, contentType, contentLength,
+                    onProgress = { percent, eta -> updateOutgoingUpload(upId, percent, eta) },
+                    onSuccess = { url ->
+                        val wanted = isOutgoingUploadActive(upId)
+                        dismissOutgoingUpload(upId)
+                        if (wanted) sendMessage(recipient, "", fileUrl = url, fileName = fileName, fileMimeType = contentType, fileSize = contentLength, viewOnce = viewOnce)
+                    },
+                    onFailure = { error -> failOutgoingUpload(upId, error) { attempt() } }
+                )
+            }
+            attempt()
+            return
+        }
+        viewModelScope.launch {
+            val jobId = runCatching {
+                manager.enqueueUri(uri, fileName, contentLength, bucket = "chat_images", kind = "attachment", contentType = contentType, chatId = activeChatId.orEmpty())
+            }.getOrNull() ?: return@launch
+            resumableJobRecipients[jobId] = recipient.uid
+            resumableJobContext[jobId] = ResumableJobContext(recipient, fileName, contentType, contentLength, viewOnce)
+            // Waits for a terminal state (DONE / CANCELLED); FAILED stays
+            // resumable from the bubble, so the coroutine just keeps waiting.
+            val done = manager.observe(jobId).first { it?.state == UploadState.DONE || it?.state == UploadState.CANCELLED }
+            resumableJobRecipients.remove(jobId)
+            val ctx = resumableJobContext.remove(jobId)
+            if (done?.state == UploadState.DONE && done.publicUrl != null && ctx != null && resumableCompleted.add(jobId)) {
+                sendMessage(ctx.recipient, "", fileUrl = done.publicUrl, fileName = ctx.fileName, fileMimeType = ctx.mime, fileSize = ctx.size, viewOnce = ctx.viewOnce)
+            }
+        }
     }
 
     fun playLikeSound() = LikeSound.play(getApplication())
