@@ -1276,7 +1276,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncPresenceToWorker(active: Boolean = true, foreground: Boolean = true) {
-        if (FirebaseAuth.getInstance().currentUser == null) return
+        // Called from MainActivity.onStart: FirebaseAuth.getInstance() throws when
+        // FirebaseApp was never initialised (no google-services.json) — offline mode
+        // must skip the heartbeat instead of crashing the launch.
+        if (runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() == null) return
         presenceWorkerPost(
             "/presence/heartbeat",
             JSONObject().put("active", active).put("foreground", foreground)
