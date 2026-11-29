@@ -67,19 +67,16 @@ android {
     buildConfig = true
     resValues = true
   }
-  testOptions {
-    unitTests {
-      isIncludeAndroidResources = true
-      // Print full stack traces for failing tests so CI logs show the cause,
-      // not just the first frame.
-      all {
-        testLogging {
-          events("failed")
-          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
-        }
-      }
+  testOptions { unitTests { isIncludeAndroidResources = true } }
+}
+
+// Print full stack traces for failing unit tests so CI logs show the cause,
+// not just the first frame.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
-  }
 }
 
 // Keystore info is shown via CI workflow step (configuration-cache safe).
