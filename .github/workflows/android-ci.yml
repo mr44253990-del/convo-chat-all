@@ -81,10 +81,10 @@ jobs:
       # (per-variant testDebugUnitTest/testReleaseUnitTest are not registered;
       # the debug variant is disabled anyway). `-PreelsTestsOnly` scopes it
       # to the Reels tests (see app/build.gradle.kts).
-      # `--rerun-tasks`: the aggregate `test` task can otherwise report
-      # UP-TO-DATE from the Gradle cache and skip the tests entirely.
-      - name: Run Online Reels unit tests
-        run: ./gradlew --no-daemon :app:test -PreelsTestsOnly=true --rerun-tasks
+      # DIAGNOSTIC (Phase C): `:app:test` reports UP-TO-DATE with no test
+      # task in its graph — show what it would actually execute.
+      - name: Dry-run the unit-test task graph
+        run: ./gradlew --no-daemon :app:test --dry-run 2>&1 | grep -iE "test|:app:" | head -40
 
       - name: Compile release Kotlin sources
         run: ./gradlew --no-daemon :app:compileReleaseKotlin
