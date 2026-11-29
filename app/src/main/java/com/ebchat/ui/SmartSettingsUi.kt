@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.ebchat.location.LiveLocationService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,6 +101,8 @@ fun SmartSettingsPage() {
     var quietEnd by remember { mutableIntStateOf(SmartPrefs.quietEnd(context)) }
     var cacheBytes by remember { mutableLongStateOf(-1L) }
     var clearing by remember { mutableStateOf(false) }
+    // v7: StorageManager entry — the full manager opens as a full-screen dialog.
+    var showStorageManager by remember { mutableStateOf(false) }
     val liveShare by LiveLocationService.active.collectAsState()
     val appearance by ChatPreferences.appearance.collectAsState()
 
@@ -149,15 +153,35 @@ fun SmartSettingsPage() {
             else Text("Share from any chat: + → Location. You can choose 10 minutes up to 8 hours.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         SmartCard(Icons.Default.Storage, Color(0xFFFF8F00), "Storage", if (cacheBytes < 0) "Calculating…" else "Temporary files and image cache: ${formatBytes(cacheBytes)}") {
-            Button(enabled = !clearing && cacheBytes > 0, onClick = {
-                clearing = true
-                scope.launch {
-                    withContext(Dispatchers.IO) { context.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } } }
-                    cacheBytes = withContext(Dispatchers.IO) { dirSize(context.cacheDir) }
-                    clearing = false
-                }
-            }) { Text(if (clearing) "Clearing…" else "Clear cache") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassButton(
+                    text = if (clearing) "Clearing…" else "Clear cache",
+                    onClick = {
+                        clearing = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { context.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } } }
+                            cacheBytes = withContext(Dispatchers.IO) { dirSize(context.cacheDir) }
+                            clearing = false
+                        }
+                    },
+                    enabled = !clearing && cacheBytes > 0
+                )
+                // v7: real per-chat storage totals + safe-delete previews.
+                GlassButton(text = "Manage storage", onClick = { showStorageManager = true }, primary = false)
+            }
             Text("Your chats, photos in chats and settings are not affected.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    // v7 StorageManager entry (docs: StorageManagerUi.kt).
+    if (showStorageManager) {
+        Dialog(
+            onDismissRequest = { showStorageManager = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                StorageManagerScreen(onBack = { showStorageManager = false })
+            }
         }
     }
 }
@@ -174,9 +198,12 @@ private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
 
 @Composable
 private fun SmartCard(icon: ImageVector, color: Color, title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), modifier = Modifier.fillMaxWidth()) {
+    // v7 Convo Glass: the card itself is a GlassCard (glass surface + rim);
+    // the accent tint gradient stays inside. CornerLarge (24dp) and SpaceMd
+    // (16dp) match the old Surface, so the layout is unchanged.
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(
-            Modifier.background(Brush.horizontalGradient(listOf(color.copy(alpha = .14f), Color.Transparent))).padding(16.dp),
+            Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(color.copy(alpha = .14f), Color.Transparent))),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {

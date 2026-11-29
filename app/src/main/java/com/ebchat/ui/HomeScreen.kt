@@ -1058,7 +1058,12 @@ fun HomeScreen(
 
                         if (displayedChatUsers.isEmpty()) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(if (chatUsers.isEmpty()) tr("No conversations yet — search to find people") else "Nothing in this filter yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // v7 Convo Glass shared empty state (docs/DESIGN-V7.md).
+                                EmptyState(
+                                    icon = Icons.Default.Chat,
+                                    title = if (chatUsers.isEmpty()) tr("No conversations yet") else tr("Nothing here yet"),
+                                    message = if (chatUsers.isEmpty()) tr("Search to find people and start chatting") else tr("Try a different folder or filter")
+                                )
                             }
                         } else {
                             LazyColumn(
