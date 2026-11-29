@@ -6332,7 +6332,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _friendNotesState.value = emptyMap()
         stopTypingLoop()
         val database = runCatching { getDatabaseInstance() }.getOrNull()
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        // Same guard as above: clearing the ViewModel must never throw when Firebase
+        // was never initialised (offline mode) — e.g. on activity destroy.
+        val currentUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
         val chatId = activeChatId
 
         stopListeningToTyping()
