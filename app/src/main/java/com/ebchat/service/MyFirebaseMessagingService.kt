@@ -25,7 +25,7 @@ import com.ebchat.data.AppDatabase
 import com.ebchat.data.CachedMessage
 import com.ebchat.data.Message
 import com.ebchat.data.User
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,7 +58,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         // Never log the raw registration token; it is a device-routing credential.
         // If a user is currently authenticated, refresh the Firestore token used by the Worker.
-        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+        val currentUid = FirebaseAuthSafe.currentUserUid()
         if (currentUid != null) {
             FirebaseFirestore.getInstance().collection("users")
                 .document(currentUid)
@@ -95,7 +95,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         // Multi-account phones: a push addressed to a different saved account becomes a
         // "Switch account" notification; pushes for accounts no longer on this phone are dropped.
         val intendedUid = AccountSwitchNotifier.intendedRecipient(remoteMessage.data)
-        val activeUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        val activeUid = FirebaseAuthSafe.currentUserUid().orEmpty()
         if (intendedUid.isNotBlank() && intendedUid != activeUid) {
             if (notificationType == "call_cancelled") {
                 runCatching { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(("switch_" + intendedUid + "_call").hashCode()) }
@@ -120,7 +120,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         val dedupKey = NotificationDedup.eventKey(notificationType, targetId, remoteMessage.data["eventId"], sentAt)
         if (!NotificationDedup.firstTime(this, dedupKey)) return
         if (notificationType == "message" && senderId.isNotBlank()) {
-            FirebaseAuth.getInstance().currentUser?.uid?.let { receiverUid ->
+            FirebaseAuthSafe.currentUserUid()?.let { receiverUid ->
                 val chatId = listOf(senderId, receiverUid).sorted().joinToString("_")
                 if (targetId.isNotBlank()) {
                     FirebaseDatabase.getInstance().getReference("delivery_receipts")
@@ -210,7 +210,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }.getOrNull()
 
     private fun markDeviceReachableFromPush(notificationType: String, probeId: String?) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val uid = FirebaseAuthSafe.currentUserUid() ?: return
         val receivedAt = System.currentTimeMillis()
         val statusRef = FirebaseDatabase.getInstance().getReference("status").child(uid)
         // A device that answers a push is connected to the internet, so it is shown as

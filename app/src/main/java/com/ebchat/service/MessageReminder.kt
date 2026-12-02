@@ -18,6 +18,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.ebchat.MainActivity
+import com.ebchat.ui.FirebaseAuthSafe
 
 /**
  * One gentle reminder for a direct message that is still unread after N minutes (admin setting,
@@ -185,7 +186,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
         runCatching { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(("chat_" + senderId).hashCode()) }
         MessageReminder.markChatOpened(context, senderId)
-        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid?.let { me ->
+        FirebaseAuthSafe.currentUserUid()?.let { me ->
             runCatching { com.google.firebase.database.FirebaseDatabase.getInstance().getReference("unread_counts").child(me).child(senderId).setValue(0) }
         }
     }

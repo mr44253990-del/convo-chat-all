@@ -1,6 +1,6 @@
 package com.ebchat.service
 
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import com.google.firebase.database.FirebaseDatabase
 import java.util.Collections
 
@@ -22,7 +22,7 @@ object DeliveryAck {
 
     /** Acknowledge delivery of everything [senderId] sent to the signed-in user that is still relayed. */
     fun ackFrom(senderId: String, seen: Boolean = false) {
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val me = FirebaseAuthSafe.currentUserUid() ?: return
         if (senderId.isBlank() || senderId == me) return
         val chatId = listOf(me, senderId).sorted().joinToString("_")
         db().getReference("chats").child(chatId).child("messages")
@@ -48,7 +48,7 @@ object DeliveryAck {
 
     /** One-shot scan of unread counters (used from background pushes / presence probes). */
     fun ackAllPending() {
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val me = FirebaseAuthSafe.currentUserUid() ?: return
         db().getReference("unread_counts").child(me).get().addOnSuccessListener { snapshot ->
             snapshot.children.forEach { child ->
                 val count = runCatching { child.getValue(Long::class.java) ?: 0L }.getOrDefault(0L)

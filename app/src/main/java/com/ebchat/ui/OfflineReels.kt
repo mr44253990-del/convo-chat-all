@@ -14,8 +14,9 @@ import java.util.concurrent.TimeUnit
 /**
  * Phase F (§8.4) — offline reels save (Premium).
  *
- * A Premium member can download a reel's MP4 into the app's private files
- * (`filesDir/offline_reels/<postId>.mp4`) and play it without a connection.
+ * A Premium member can download a reel's video into the app's private files
+ * (`filesDir/offline_reels/<postId>.mp4`, or `.webm` for WebM sources such as
+ * Wikimedia Commons) and play it without a connection.
  * The file is the provider's own video URL, downloaded on demand — no
  * re-upload, no shared link, and the provider attribution stays on the reel
  * itself. Free users get a lock + the Premium page, never a fake download.
@@ -38,14 +39,24 @@ object OfflineReels {
 
     private fun dir(context: Context): File = File(context.filesDir, DIR).apply { mkdirs() }
 
-    private fun fileFor(context: Context, postId: String): File =
-        File(dir(context), postId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4")
+    private fun cleanId(postId: String): String = postId.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
-    fun isSaved(context: Context, postId: String): Boolean = fileFor(context, postId).exists()
+    private fun fileFor(context: Context, postId: String, videoUrl: String = ""): File {
+        // v7.2: Wikimedia Commons serves WebM, not MP4 — keep the real extension
+        // so the saved file plays offline under its true type.
+        val ext = if (videoUrl.substringBefore('?').endsWith(".webm", ignoreCase = true)) "webm" else "mp4"
+        return File(dir(context), "${cleanId(postId)}.$ext")
+    }
+
+    /** The saved file for [postId], whatever its container is (.mp4 or .webm). */
+    private fun existingFile(context: Context, postId: String): File? =
+        listOf("mp4", "webm").map { File(dir(context), "${cleanId(postId)}.$it") }.firstOrNull { it.exists() }
+
+    fun isSaved(context: Context, postId: String): Boolean = existingFile(context, postId) != null
 
     fun list(context: Context): List<SavedReel> = runCatching {
         dir(context).listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".mp4") }
+            ?.filter { it.isFile && (it.name.endsWith(".mp4") || it.name.endsWith(".webm")) }
             ?.sortedByDescending { it.lastModified() }
             ?.map {
                 SavedReel(
@@ -68,7 +79,7 @@ object OfflineReels {
                 // Make room first: oldest saved reel goes when the shelf is full.
                 val saved = list(context)
                 if (saved.size >= MAX_SAVED) saved.lastOrNull()?.file?.delete()
-                val target = fileFor(context, post.id)
+                val target = fileFor(context, post.id, post.videoUrl)
                 val client = OkHttpClient.Builder()
                     .connectTimeout(20, TimeUnit.SECONDS)
                     .readTimeout(120, TimeUnit.SECONDS)
@@ -90,5 +101,5 @@ object OfflineReels {
     }
 
     fun delete(context: Context, postId: String): Boolean =
-        runCatching { fileFor(context, postId).delete() }.getOrDefault(false)
+        runCatching { existingFile(context, postId)?.delete() ?: false }.getOrDefault(false)
 }

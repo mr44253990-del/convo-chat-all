@@ -90,7 +90,6 @@ import com.ebchat.data.User
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
-import com.google.firebase.auth.FirebaseAuth
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -116,7 +115,7 @@ fun ChatScreen(
     onOpenUserProfile: (User) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+    val currentUserId = FirebaseAuthSafe.currentUserUid() ?: ""
     val messages by viewModel.chatMessagesState.collectAsState()
     val deliveryStates by viewModel.messageDeliveryStates.collectAsState()
     val isTyping by viewModel.isRecipientTyping.collectAsState()
@@ -1363,10 +1362,12 @@ fun ChatScreen(
                                 }
                             }
                         )
-                        // v7.2: no more under-bubble status line or SeenAvatar here — the
-                        // delivery state lives in the bubble's ticks, and the "seen" eye
-                        // sits next to the timestamp inside the bubble (isLastSeen above),
-                        // so the bottom of the bubble stays clean.
+                        // v7.2 follow-up: the under-bubble line is back, but only for
+                        // failed sends ("Not sent — tap ! to retry", inside
+                        // MessageBubbleItem) — the delivery state otherwise lives in
+                        // the bubble's ticks, and the "seen" eye sits next to the
+                        // timestamp inside the bubble (isLastSeen above), so the bottom
+                        // of the bubble stays clean for sent messages.
                         }
                     }
                 }
@@ -1947,7 +1948,7 @@ fun ChatScreen(
                 "video" -> filePickerLauncher.launch(arrayOf("video/*"))
                 "ai_write" -> showAiWrite = true
                 "ai_reply" -> {
-                    val myUid = FirebaseAuth.getInstance().currentUser?.uid
+                    val myUid = FirebaseAuthSafe.currentUserUid()
                     val last = messages.lastOrNull { it.senderId != myUid && it.text.isNotBlank() }
                     if (last == null) Toast.makeText(context, "There is no message to reply to yet", Toast.LENGTH_SHORT).show()
                     else {
@@ -2631,8 +2632,9 @@ fun MessageBubbleItem(
                             }
                             // v7.2: the "seen" eye lives here now — small and subtle next
                             // to the timestamp + ticks, inside the bubble. The old
-                            // under-bubble SeenAvatar + status line are gone, so the
-                            // bottom of the bubble stays clean.
+                            // under-bubble SeenAvatar is gone for good; the only
+                            // under-bubble line left is the failed-send hint below
+                            // the bubble.
                             if (isLastSeen && message.seenByRecipient) {
                                 Spacer(Modifier.width(2.dp))
                                 Icon(
@@ -2646,7 +2648,20 @@ fun MessageBubbleItem(
                     }
                 }
             }
-            
+
+            // v7.2 follow-up: the under-bubble line is back, but only for genuinely
+            // failed own messages — the "!" retry icon lives inside the bubble, and
+            // this line explains it. It never shows once delivery/seen is confirmed,
+            // so a stale local "failed" state can never cry wolf over a sent message.
+            if (isSentByMe && deliveryState == "failed" && !message.deliveredToRecipient && !message.seenByRecipient) {
+                Text(
+                    text = "Not sent — tap ! to retry",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 2.dp, end = 2.dp).clickable { onRetry() }
+                )
+            }
+
             // Show Reactions
             if (message.reactions.isNotEmpty()) {
                 Row(
@@ -2859,7 +2874,7 @@ private fun GenericFileBubble(message: Message, onConsumed: () -> Unit, accent: 
     var showPdf by remember(message.messageId) { mutableStateOf(false) }
     var showText by remember(message.messageId) { mutableStateOf(false) }
     var showUniversal by remember(message.messageId) { mutableStateOf(false) }
-    val receivedByMe = remember(message.senderId) { message.senderId != com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }
+    val receivedByMe = remember(message.senderId) { message.senderId != FirebaseAuthSafe.currentUserUid() }
     // WhatsApp-style: received files save themselves into Downloads/Convo Chat/<type>.
     LaunchedEffect(message.messageId, autoSaveAllowed) {
         if (autoSaveAllowed && receivedByMe && downloadId <= 0L) {

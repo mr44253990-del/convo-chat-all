@@ -135,7 +135,14 @@ data class Story(
     /** Audio library provider ("audius" | "itunes" | "deezer" | ...); blank when no song. */
     val audioProvider: String = "",
     /** Phase F (§8.4): Premium highlight — a highlighted story never expires after 12 hours. */
-    val highlighted: Boolean = false
+    val highlighted: Boolean = false,
+    /**
+     * v7.2 — interactive stickers (Poll / Question / Countdown). Part of the
+     * story document in Firestore, so every viewer sees the sticker; responses
+     * live separately in Room ([CachedStickerResponse]) because Firestore rules
+     * do not let a viewer write new fields onto someone else's story.
+     */
+    val stickers: List<StorySticker> = emptyList()
 )
 
 data class StoryComment(

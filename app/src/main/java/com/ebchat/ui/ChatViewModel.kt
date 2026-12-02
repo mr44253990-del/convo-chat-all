@@ -1988,7 +1988,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun signInWithGoogleCredential(credential: AuthCredential, onSuccess: () -> Unit) {
         _authLoading.value = true
         _authError.value = null
-        FirebaseAuth.getInstance().signInWithCredential(credential)
+        // FirebaseAuth.getInstance() throws IllegalStateException when FirebaseApp was
+        // never configured (no google-services.json): fail honestly instead of crashing.
+        val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+        if (auth == null) {
+            _authLoading.value = false
+            _authError.value = "Firebase is not configured properly."
+            return
+        }
+        auth.signInWithCredential(credential)
             .addOnSuccessListener { result ->
                 val authUser = result.user
                 if (authUser == null) {
@@ -2044,7 +2052,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun signInWithPhoneCredential(credential: com.google.firebase.auth.PhoneAuthCredential, name: String, e164: String, onSuccess: () -> Unit) {
         _authLoading.value = true
         _authError.value = null
-        FirebaseAuth.getInstance().signInWithCredential(credential)
+        // FirebaseAuth.getInstance() throws IllegalStateException when FirebaseApp was
+        // never configured (no google-services.json): fail honestly instead of crashing.
+        val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+        if (auth == null) {
+            _authLoading.value = false
+            _authError.value = "Firebase is not configured properly."
+            return
+        }
+        auth.signInWithCredential(credential)
             .addOnSuccessListener { result ->
                 val authUser = result.user
                 if (authUser == null) {
@@ -5151,7 +5167,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 audioArtist = doc.getString("audioArtist") ?: "",
                                 audioProvider = doc.getString("audioProvider") ?: "",
                                 // Phase F (§8.4): Premium highlight.
-                                highlighted = doc.getBoolean("highlighted") ?: false
+                                highlighted = doc.getBoolean("highlighted") ?: false,
+                                // v7.2: interactive stickers travel on the story doc
+                                // (owner-created, signed-in read). Missing on old
+                                // stories — they simply have no sticker.
+                                stickers = StorySticker.fromDocList(doc.get("stickers"))
                             )
                         } catch (e: Exception) {
                             null
@@ -5168,6 +5188,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 viewModelScope.launch(Dispatchers.IO) {
                                     listOf(story.imageUrl, story.videoUrl).filter { it.isNotBlank() }.forEach(::deleteSupabaseObject)
                                     cacheDao.deleteStory(story.id)
+                                    cacheDao.deleteStickerResponses(story.id)
                                     FirebaseFirestore.getInstance().collection("stories").document(story.id).delete()
                                 }
                             }
@@ -5185,7 +5206,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
-    fun uploadStory(text: String, imageUrl: String, videoUrl: String, audio: com.ebchat.data.AudioTrack? = null, onComplete: () -> Unit) {
+    fun uploadStory(text: String, imageUrl: String, videoUrl: String, audio: com.ebchat.data.AudioTrack? = null, stickers: List<StorySticker> = emptyList(), onComplete: () -> Unit) {
         val user = getCurrentUserOrFallback() ?: return
         val storyId = UUID.randomUUID().toString()
         val story = Story(
@@ -5198,7 +5219,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             text = text,
             timestamp = System.currentTimeMillis(),
             audioUrl = audio?.url.orEmpty(), audioTitle = audio?.title.orEmpty(), audioArtist = audio?.artist.orEmpty(),
-            audioProvider = audio?.source.orEmpty()
+            audioProvider = audio?.source.orEmpty(),
+            // v7.2: only valid, cleaned stickers are published; an invalid one
+            // is dropped rather than failing the whole story.
+            stickers = stickers.map { it.cleaned() }.filter { it.isValid() }
         )
 
         FirebaseFirestore.getInstance().collection("stories").document(storyId)
@@ -5267,6 +5291,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- v7.2 story sticker responses (local-only) ---
+    //
+    // Poll votes and Question answers are stored in Room, not Firestore: the
+    // `stories` security rules only let a non-owner update `views` / `viewers` /
+    // `reactions` / `comments` on someone else's story, so writing a vote into
+    // the story document would be rejected by the server. Syncing responses
+    // across devices needs a rules change first (allow non-owners to update a
+    // `stickerResponses` field, or a `stickerResponses` subcollection) — until
+    // then every count the viewer shows is a real count of rows on THIS device,
+    // and the UI says so instead of pretending the total is global.
+
+    /** Live local responses for one story, for the viewer to count from. */
+    fun stickerResponses(storyId: String): Flow<List<CachedStickerResponse>> =
+        cacheDao.getStickerResponses(storyId)
+
+    /** Vote (or change a vote) in a Poll sticker. One row per viewer per sticker. */
+    fun voteOnPoll(storyId: String, sticker: StorySticker, optionIndex: Int, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val me = getCurrentUserOrFallback() ?: return onResult(false, "Sign in again")
+        if (!sticker.isPoll || optionIndex !in sticker.options.indices) return onResult(false, "That poll option is not available")
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDao.insertStickerResponse(
+                CachedStickerResponse(storyId, sticker.id, me.uid, me.name, optionIndex, "", System.currentTimeMillis())
+            )
+            withContext(Dispatchers.Main) { onResult(true, "Vote saved on this device") }
+        }
+    }
+
+    /** Answer (or replace an answer to) a Question sticker. One row per viewer per sticker. */
+    fun answerQuestion(storyId: String, sticker: StorySticker, answer: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val me = getCurrentUserOrFallback() ?: return onResult(false, "Sign in again")
+        val clean = answer.trim().take(StorySticker.MAX_ANSWER_CHARS)
+        if (!sticker.isQuestion || clean.isBlank()) return onResult(false, "Write an answer first")
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDao.insertStickerResponse(
+                CachedStickerResponse(storyId, sticker.id, me.uid, me.name, -1, clean, System.currentTimeMillis())
+            )
+            withContext(Dispatchers.Main) { onResult(true, "Answer saved on this device") }
+        }
+    }
+
     fun deleteStory(storyId: String) {
         val ref = FirebaseFirestore.getInstance().collection("stories").document(storyId)
         ref.get().addOnSuccessListener { doc ->
@@ -5274,6 +5338,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 media.forEach(::deleteSupabaseObject)
                 cacheDao.deleteStory(storyId)
+                // v7.2: a deleted story takes its local sticker responses with it.
+                cacheDao.deleteStickerResponses(storyId)
                 ref.delete().addOnSuccessListener { loadStories() }
             }
         }

@@ -55,12 +55,21 @@ data class ProviderResult(
  *  - Radio Browser — live radio stations from around the world
  *  - Openverse     — openly licensed music and sounds (Freesound, Jamendo, Wikimedia…)
  *  - Free Music Archive (FMA) — free / Creative Commons tracks, reached through the
- *    public archive.org mirror of the FMA collection (no key). FMA's own API needs a
- *    key, so the library never calls it directly.
+ *    public archive.org mirror of the FMA collection (no key). FMA's own API is shut
+ *    down (freemusicarchive.org/app-developers), so no new key can be issued and the
+ *    library never calls freemusicarchive.org directly. [FlagshipConfig.audioFmaApiKey]
+ *    stores an admin-entered key for a future FMA API, but it is not used yet and the
+ *    mirror is never gated on it — gating it would remove a working provider for a
+ *    key nobody can obtain.
  *  - ccMixter — Creative Commons remixes and originals (Query API 2.0, no key)
  *  - Wikimedia Commons — freely licensed music, speech and field recordings (no key)
  *  - Internet Archive audio — full recordings, live music, podcasts, old radio
  *    (archive.org advanced search, no key; same metadata lookup as FMA)
+ *
+ * Per-provider admin switches ([FlagshipConfig.audioCcmixterEnabled],
+ * [FlagshipConfig.audioWikimediaEnabled], [FlagshipConfig.audioArchiveEnabled], all
+ * default ON) are applied in [com.ebchat.ui.enabledAudioSources]: a switched-off
+ * provider is never queried. FMA has no switch; it is on whenever the library is.
  *
  * Free key / client id, entered by the admin in config only (never hardcoded, never in git):
  *  - Jamendo   — full indie tracks; needs the free client id from devportal.jamendo.com
@@ -212,7 +221,9 @@ object AudioLibraryApi {
 
     /**
      * Free Music Archive, no key: the FMA collection mirrored on archive.org.
-     * FMA's own API needs a key, so the library never calls it directly.
+     * FMA's own API is shut down, so the library never calls it directly — even when
+     * [FlagshipConfig.audioFmaApiKey] is set, the mirror below stays the source (see
+     * the class doc). The key field exists for a future FMA API only.
      */
     private suspend fun fma(query: String): List<AudioTrack> =
         archiveTracks(query, "collection:(freemusicarchive)", "fma")
@@ -425,12 +436,16 @@ object AudioLibraryApi {
         return emptyList()
     }
 
-    /** Quick health check for the admin page: number of results per catalogue. */
+    /** Quick health check for the admin page: number of results per catalogue. Only
+     * providers the admin left switched on are tested (FMA is always tested — it has
+     * no switch and its mirror needs no key). */
     suspend fun test(config: FlagshipConfig): Map<String, Int> = withContext(Dispatchers.IO) {
         buildMap {
             put("Audius", audius("love", config).size); put("iTunes", itunes("love", config).size); put("Radio Browser", radio("bbc").size)
             put("Deezer", deezer("love").size); put("Openverse", openverse("piano").size); put("Free Music Archive", fma("piano").size)
-            put("ccMixter", ccmixter("piano").size); put("Wikimedia Commons", wikimedia("piano").size); put("Internet Archive", archive("piano").size)
+            if (config.audioCcmixterEnabled) put("ccMixter", ccmixter("piano").size)
+            if (config.audioWikimediaEnabled) put("Wikimedia Commons", wikimedia("piano").size)
+            if (config.audioArchiveEnabled) put("Internet Archive", archive("piano").size)
             if (config.audioJamendoClientId.isNotBlank()) put("Jamendo", jamendo("love", config).size)
             if (config.audioFreesoundKey.isNotBlank()) put("Freesound", freesound("piano", config).size)
         }

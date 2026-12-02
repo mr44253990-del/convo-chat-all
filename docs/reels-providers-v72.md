@@ -76,15 +76,20 @@ all, so the feed still returns videos when none of the three keys is set.
 
 ## App-side work still needed (not in this change)
 
-- No app code calls `/reels/feed` yet — the client that fetches the feed and
-  maps `videos[]` onto `Post` (`videoUrl`, `thumbnailUrl`, `providerName`,
-  `sourceUrl`, `title`) still has to be written. `Post` already has all of
-  those fields (`app/src/main/java/com/ebchat/data/Models.kt`), so no model
-  change is needed; only a fetch + mapping layer.
-- `WorkerHealth.REQUIRED_API_VERSION` (`app/src/main/java/com/ebchat/data/WorkerHealth.kt`)
-  is still `55`; it must be bumped to `56` or the app will treat the redeployed
-  Worker as outdated.
-- Wikimedia Commons videos are WebM/VP9: confirm the app's player (ExoPlayer)
-  handles `video/webm` and that `OfflineReels` save works with a `.webm` URL —
-  it currently names every saved file `.mp4`.
+- Admin provider switches are done (v7.2 follow-up): `FlagshipConfig`
+  `reelsPexelsEnabled` / `reelsPixabayEnabled` / `reelsCoverrEnabled` /
+  `reelsArchiveEnabled` / `reelsWikimediaEnabled` (all default ON), toggled in
+  Admin → Reels & TikTok and exposed by `ReelsProviders.enabledIds(config)` in
+  `app/src/main/java/com/ebchat/data/ReelsProviders.kt`. **No Worker change is
+  needed**: the Worker already filters its chain on the `provider=a,b` query
+  parameter. The feed client is in the working tree (`ReelsFeedClient.kt`,
+  wired in `HomeScreen.kt`: `ReelsFeedScreen` receives
+  `ReelsProviders.enabledIds(config)` and `fetchPage` passes it as `provider=`,
+  never calling the feed when the list is empty). `Post` already has
+  all of those fields (`app/src/main/java/com/ebchat/data/Models.kt`), so no
+  model change was needed for it.
+- `WorkerHealth.REQUIRED_API_VERSION` is already `56` (verified), so the app no
+  longer treats the redeployed Worker as outdated.
+- Wikimedia Commons videos are WebM/VP9: ExoPlayer handles `video/webm`, and
+  `OfflineReels` now saves by the URL extension (`.webm` kept, `.mp4` kept).
 - Pixabay videos have no `thumbnailUrl`; the feed UI needs a placeholder state.

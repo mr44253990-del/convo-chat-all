@@ -13,7 +13,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
 import com.ebchat.service.CallForegroundService
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import com.google.firebase.database.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -264,7 +264,7 @@ object CallEngine {
 
     fun startOutgoing(context: Context, remoteUid: String, remoteName: String, remoteImage: String, video: Boolean = false, onInviteReady: (String) -> Unit) {
         if (!initialize(context)) return
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return fail("Please sign in again")
+        val me = FirebaseAuthSafe.currentUserUid() ?: return fail("Please sign in again")
         val callId = UUID.randomUUID().toString()
         startedAsVideoCall = video
         _state.value = CallState(callId, remoteUid, remoteName, remoteImage, "outgoing", "connecting", video = video)
@@ -297,7 +297,7 @@ object CallEngine {
 
     fun acceptIncoming(context: Context, callId: String, callerUid: String, callerName: String, callerImage: String, video: Boolean = false) {
         if (!initialize(context)) return
-        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return fail("Please sign in again")
+        val me = FirebaseAuthSafe.currentUserUid() ?: return fail("Please sign in again")
         _state.value = CallState(callId, callerUid, callerName, callerImage, "incoming", "connecting", video = video)
         val ref = FirebaseDatabase.getInstance().getReference("calls").child(callId)
         callRef = ref
@@ -778,7 +778,7 @@ object CallEngine {
     }
 
     private fun fetchIceServersFromNetwork(callback: (List<PeerConnection.IceServer>, String?) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return callback(emptyList(), "Please sign in again")
+        val user = FirebaseAuthSafe.currentUser() ?: return callback(emptyList(), "Please sign in again")
         var delivered = false
         fun deliver(servers: List<PeerConnection.IceServer>) { mainHandler.post { if (!delivered) { delivered = true; callback(servers, null) } } }
         user.getIdToken(false).addOnSuccessListener { result ->
@@ -907,7 +907,7 @@ object CallEngine {
     /** Live reactions travel through the existing calls/{callId} node, so no extra RTDB rules are needed. */
     private var lastReactionAt = 0L
     fun sendReaction(token: String): Boolean {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return false
+        val uid = FirebaseAuthSafe.currentUserUid() ?: return false
         val now = System.currentTimeMillis()
         if (now - lastReactionAt < 450L) return false
         lastReactionAt = now

@@ -3,33 +3,22 @@ package com.ebchat.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Text
-import coil.compose.AsyncImage
 
 /** Receipt level: 0 = sent (one tick), 1 = delivered (two ticks), 2 = seen (two coloured ticks). */
 @Composable
-fun MessageTicks(level: Int, tint: Color, seenTint: Color = Color(0xFF34B7F1), modifier: Modifier = Modifier, size: Dp = 16.dp) {
+fun MessageTicks(level: Int, tint: Color, seenTint: Color = ConvoPinkGlass.Rose, modifier: Modifier = Modifier, size: Dp = 16.dp) {
     val second by animateFloatAsState(if (level >= 1) 1f else 0f, tween(260), label = "tick2")
     val color = if (level >= 2) seenTint else tint
     Canvas(modifier.size(width = size * 1.25f, height = size)) {
@@ -48,21 +37,6 @@ fun MessageTicks(level: Int, tint: Color, seenTint: Color = Color(0xFF34B7F1), m
         // When delivered, the first tick shifts left to make room for the second one.
         tick(-w * 0.04f * second, 1f)
         tick(w * 0.24f, second)
-    }
-}
-
-/** Small "seen by" avatar shown under the latest message the peer has read. */
-@Composable
-fun SeenAvatar(imageUrl: String, name: String, modifier: Modifier = Modifier, ring: Color = Color(0xFF34B7F1)) {
-    Box(
-        modifier.size(16.dp).clip(CircleShape).border(1.2.dp, ring, CircleShape).background(ring.copy(alpha = .25f)),
-        contentAlignment = Alignment.Center
-    ) {
-        if (imageUrl.isNotBlank()) {
-            AsyncImage(imageUrl, "Seen by $name", contentScale = ContentScale.Crop, modifier = Modifier.size(16.dp).clip(CircleShape))
-        } else {
-            Text(name.take(1).uppercase(), fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        }
     }
 }
 

@@ -70,6 +70,17 @@ data class FlagshipConfig(
     val maintenanceTitle: String = "",
     /** Admin switch: when false, users no longer see the Reels tab or reel posts. */
     val reelsEnabled: Boolean = true,
+    /**
+     * v7.2 online reels providers (Worker GET /reels/feed, API 56). One switch per
+     * provider; all default ON. The Worker already honours `provider=a,b`, so the
+     * reels-feed client passes [ReelsProviders.enabledIds] — no Worker change is
+     * needed. Wired end to end by data/ReelsFeedClient.kt via HomeScreen.
+     */
+    val reelsPexelsEnabled: Boolean = true,
+    val reelsPixabayEnabled: Boolean = true,
+    val reelsCoverrEnabled: Boolean = true,
+    val reelsArchiveEnabled: Boolean = true,
+    val reelsWikimediaEnabled: Boolean = true,
     /** Admin switch for current/live location sharing in chats. */
     val locationSharingEnabled: Boolean = true,
     /** Admin kill switch for automatic received-file downloads; manual saves and message history are unaffected. */
@@ -142,6 +153,20 @@ data class FlagshipConfig(
     /** Freesound needs a free API key from freesound.org/apiv2/apply; blank = hidden. */
     val audioFreesoundEnabled: Boolean = true,
     val audioFreesoundKey: String = "",
+    /** v7.2: per-catalogue switches for the keyless song providers; all default ON. */
+    val audioCcmixterEnabled: Boolean = true,
+    val audioWikimediaEnabled: Boolean = true,
+    val audioArchiveEnabled: Boolean = true,
+    /**
+     * v7.2: Free Music Archive API key, entered by the admin (same storage as the
+     * Jamendo / Freesound keys: Firestore `app_config/flagship`, readable by
+     * signed-in users — free, low-risk keys only). Empty = not set. NOTE: FMA shut
+     * down its own API (freemusicarchive.org/app-developers), so no new key can be
+     * issued and the library does not call it yet — FMA tracks come from the public
+     * archive.org mirror. The field is kept so a future FMA API can use it without
+     * another config change; do not gate the mirror on it.
+     */
+    val audioFmaApiKey: String = "",
     /** v5.7: design every user gets unless they choose one themselves: "classic" or "new". */
     val defaultDesignStyle: String = "classic",
     /** v5.7: delete a chat photo from the server once the other person's phone has saved it. */

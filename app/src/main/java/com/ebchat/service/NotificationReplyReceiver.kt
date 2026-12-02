@@ -8,7 +8,7 @@ import androidx.core.app.RemoteInput
 import com.ebchat.data.AppDatabase
 import com.ebchat.data.CachedMessage
 import com.ebchat.data.Message
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,7 +27,7 @@ class NotificationReplyReceiver : BroadcastReceiver() {
         val recipientUid = intent.getStringExtra("senderId").orEmpty()
         if (reply.isBlank() || recipientUid.isBlank()) return
         val pending = goAsync()
-        val authUser = FirebaseAuth.getInstance().currentUser
+        val authUser = FirebaseAuthSafe.currentUser()
         if (authUser == null) { pending.finish(); return }
         val chatId = listOf(authUser.uid, recipientUid).sorted().joinToString("_")
         val messageId = UUID.randomUUID().toString()
@@ -66,7 +66,7 @@ class NotificationReplyReceiver : BroadcastReceiver() {
 
     private fun sendPush(senderId: String, senderName: String, image: String, token: String, recipientUid: String, messageId: String, text: String, done: () -> Unit) {
         if (token.isBlank()) return done()
-        FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.addOnSuccessListener { result ->
+        FirebaseAuthSafe.currentUser()?.getIdToken(false)?.addOnSuccessListener { result ->
             val idToken = result.token ?: return@addOnSuccessListener done()
             val payload = JSONObject().apply {
                 put("token", token); put("title", "Convo Chat • $senderName"); put("body", text)

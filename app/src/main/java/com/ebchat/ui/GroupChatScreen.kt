@@ -56,7 +56,6 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.ebchat.data.Group
 import com.ebchat.data.GroupMessage
-import com.google.firebase.auth.FirebaseAuth
 import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
@@ -79,7 +78,7 @@ fun GroupChatScreen(
 ) {
     val context = LocalContext.current
     com.ebchat.service.TrackOpenChat(peerUid = null, groupId = group.id)
-    val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+    val currentUserId = FirebaseAuthSafe.currentUserUid() ?: ""
     val messages by viewModel.groupMessagesState.collectAsState()
     val allUsers by viewModel.usersState.collectAsState()
     val groupVoiceRecorders by viewModel.groupVoiceRecorders.collectAsState()
@@ -914,7 +913,9 @@ fun GroupMessageBubbleItem(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     
     val bubbleStyle = appearance.resolvedStyle(themeSpec)
-    val palette = rememberBubblePalette(isSentByMe, themeSpec, themeSpec?.accent, bubbleStyle)
+    // v7.2 follow-up: group bubbles use the same black + pink default as 1:1
+    // chats — a user-picked theme accent still wins via themeSpec.
+    val palette = rememberBubblePalette(isSentByMe, themeSpec, themeSpec?.accent ?: ConvoPinkGlass.Pink, bubbleStyle)
     val bubbleShape = chatBubbleShape(appearance, isSentByMe)
     val alignment = if (isSentByMe) Alignment.CenterEnd else Alignment.CenterStart
     val textColor = palette.text
@@ -942,7 +943,13 @@ fun GroupMessageBubbleItem(
                     text = msg.senderName,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (themeSpec?.isScene == true && !themeSpec.light) palette.accent else MaterialTheme.colorScheme.primary,
+                    color = when {
+                        themeSpec?.isScene == true && !themeSpec.light -> palette.accent
+                        // v7.2 follow-up: no theme picked means black + pink, not the
+                        // old violet app primary — DeepPink keeps AA contrast on light.
+                        themeSpec == null -> if (isDark) ConvoPinkGlass.Rose else ConvoPinkGlass.DeepPink
+                        else -> MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
                 )
             }
@@ -996,7 +1003,9 @@ fun GroupMessageBubbleItem(
                             Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                                 Text(
                                     text = msg.replyToSenderName.orEmpty().ifBlank { "Message" },
-                                    color = MaterialTheme.colorScheme.primary,
+                                    // v7.2 follow-up: quoted sender follows the bubble accent
+                                    // (pink by default), like 1:1 chats — not the old violet.
+                                    color = palette.accent,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,

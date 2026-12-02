@@ -8,7 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.ebchat.service.CallForegroundService
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import com.google.firebase.database.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -283,7 +283,7 @@ object GroupCallEngine {
         video: Boolean,
         onReady: (Boolean) -> Unit
     ) {
-        val user = FirebaseAuth.getInstance().currentUser
+        val user = FirebaseAuthSafe.currentUser()
         if (user == null) { onReady(false); return }
         val selected = memberIds.distinct().toMutableList().apply {
             if (!contains(user.uid)) add(0, user.uid)
@@ -316,7 +316,7 @@ object GroupCallEngine {
         onReady: (Boolean) -> Unit
     ) {
         if (!initialize(app)) { onReady(false); return }
-        val user = FirebaseAuth.getInstance().currentUser
+        val user = FirebaseAuthSafe.currentUser()
         if (user == null) { onReady(false); return }
         if (_state.value.status !in listOf("idle", "ended", "failed")) { onReady(true); return }
         myUid = user.uid
@@ -1323,7 +1323,7 @@ object GroupCallEngine {
     }
 
     private fun fetchIceServersFromNetwork(callback: (List<PeerConnection.IceServer>, String?) -> Unit) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return callback(emptyList(), "Please sign in again")
+        val user = FirebaseAuthSafe.currentUser() ?: return callback(emptyList(), "Please sign in again")
         var delivered = false
         fun deliver(servers: List<PeerConnection.IceServer>) { mainHandler.post { if (!delivered) { delivered = true; callback(servers, null) } } }
         user.getIdToken(false).addOnSuccessListener { result ->

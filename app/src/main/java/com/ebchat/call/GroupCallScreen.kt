@@ -1,5 +1,6 @@
 package com.ebchat.call
 
+import com.ebchat.ui.ConvoPinkGlass
 import com.ebchat.ui.drawThemeTexture
 import com.ebchat.ui.tr
 import android.Manifest
@@ -51,6 +52,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.content.ContextCompat
 import com.ebchat.data.Group
+import com.ebchat.ui.FirebaseAuthSafe
 import org.webrtc.SurfaceViewRenderer
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -166,7 +168,7 @@ fun GroupCallScreen(
             dismissButton = { TextButton(onClick = { showAddPeople = false }) { Text("Cancel") } }
         )
     }
-    val localUid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    val localUid = FirebaseAuthSafe.currentUserUid().orEmpty()
     val isHost = state.hostId.isNotBlank() && state.hostId == localUid
 
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -694,7 +696,9 @@ private fun CallVideoTile(
     modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(0.82f),
     name: String,
     image: String = "",
-    accent: Color = Color(0xFF7C4DFF),
+    // v7.2 follow-up: default tile accent is pink (callers pass the skin accent;
+    // this is only the fallback) instead of the old Aurora violet.
+    accent: Color = ConvoPinkGlass.Pink,
     connected: Boolean,
     muted: Boolean,
     cameraOff: Boolean,
@@ -783,4 +787,4 @@ private fun qualityColor(quality: String): Color = when (quality) {
     else -> Color.Gray
 }
 
-private fun localUidForPicker(): String = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+private fun localUidForPicker(): String = FirebaseAuthSafe.currentUserUid().orEmpty()

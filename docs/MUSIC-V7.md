@@ -11,7 +11,7 @@ No key needed (work out of the box when the admin turns the library on):
 | Deezer | 30-second previews, very large catalogue | — |
 | Radio Browser | Live radio stations | Tries `de1` → `nl1` → `at1` hosts in turn |
 | Openverse | Openly licensed music and sounds | — |
-| Free Music Archive (FMA) | Free / Creative Commons tracks | Reached through the public archive.org mirror of the FMA collection — FMA's own API needs a key, so the library never calls it directly. Always on when the library is on; no admin switch (there is no `FlagshipConfig` field for it yet) |
+| Free Music Archive (FMA) | Free / Creative Commons tracks | Reached through the public archive.org mirror of the FMA collection. FMA's own API is shut down (freemusicarchive.org/app-developers), so no new key can be issued and the library never calls freemusicarchive.org directly. Always on when the library is on; no on/off switch. An `audioFmaApiKey` field exists in the admin panel (stored like the Jamendo / Freesound keys) for a future FMA API, but it is not used yet and the mirror is never gated on it. |
 
 Free key / client id — entered by the admin in config only, never hardcoded, never in git:
 
@@ -22,6 +22,15 @@ Free key / client id — entered by the admin in config only, never hardcoded, n
 
 A keyed provider with no key configured is **skipped** (reported as `skipped`, not an
 error) and simply contributes no tracks.
+
+v7.2: ccMixter, Wikimedia Commons and Internet Archive audio each have an admin
+on/off switch (`audioCcmixterEnabled`, `audioWikimediaEnabled`,
+`audioArchiveEnabled`, all default ON) in Admin → Audio library; a switched-off
+provider is not queried (`enabledAudioSources` in `AudioLibraryUi.kt`, used by both
+the library sheet and the post-music picker). The admin "Test APIs" check only
+tests providers left switched on. FMA is the exception: it has no switch and its
+`audioFmaApiKey` field is stored but not used (see the FMA row above) — do not gate
+the archive.org mirror on the key.
 
 ### Freesound key setup (admin)
 

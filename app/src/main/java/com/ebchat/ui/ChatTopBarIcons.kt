@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,21 +31,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * Theme-aware call buttons for the chat top bar (v4.5.0): two glossy circles tinted from
- * the active chat theme (primary → tertiary for video, secondary → primary for audio),
- * a soft glass rim and a springy press animation.
+ * Theme-aware call buttons for the chat top bar (v4.5.0): two glossy circles.
+ * v7.2 follow-up: black + pink "ConvoPinkGlass" gradients (hot pink → violet-pink
+ * for video, pink → deep pink for audio) instead of the old app-theme primary /
+ * secondary — the pill is brand chrome, so it no longer follows scheme.primary.
  */
 @Composable
 fun ChatCallPill(onVideo: () -> Unit, onAudio: () -> Unit, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         ThemedCallButton(
-            colors = listOf(scheme.primary, scheme.tertiary),
+            colors = listOf(ConvoPinkGlass.HotPink, ConvoPinkGlass.VioletPink),
             label = "Video call",
             onClick = onVideo
         ) { Icon(Icons.Default.Videocam, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
         ThemedCallButton(
-            colors = listOf(scheme.secondary, scheme.primary),
+            colors = listOf(ConvoPinkGlass.Pink, ConvoPinkGlass.DeepPink),
             label = "Audio call",
             onClick = onAudio
         ) { Icon(Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(17.dp)) }

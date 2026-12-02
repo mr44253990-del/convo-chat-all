@@ -4,17 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ebchat.data.AudioTrack
 import com.ebchat.data.FlagshipConfig
+import com.ebchat.data.StorySticker
 
 /** Longest story text the app already accepts elsewhere (shared-story cap). */
 const val MAX_TEXT_STORY_CHARS = 300
@@ -52,16 +57,22 @@ const val MAX_TEXT_STORY_CHARS = 300
  * a text-only story, which [FullScreenStoryViewer] already renders on its
  * gradient background. The preview below mirrors that rendering so what the
  * user sees here is what viewers will see.
+ *
+ * v7.2 — stickers: the composer can add Poll / Question / Countdown stickers
+ * ([StoryStickerPickerDialog]); they publish on the story via `uploadStory`'s
+ * `stickers` parameter and render in the viewer as [StoryStickerCard].
  */
 @Composable
 fun TextStoryDialog(
     config: FlagshipConfig,
-    onPublish: (String, AudioTrack?) -> Unit,
+    onPublish: (String, AudioTrack?, List<StorySticker>) -> Unit,
     onDismiss: () -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     var track by remember { mutableStateOf<AudioTrack?>(null) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var stickers by remember { mutableStateOf<List<StorySticker>>(emptyList()) }
+    var showStickerPicker by remember { mutableStateOf(false) }
 
     // Only one sheet at a time: the library replaces this dialog while it is open.
     if (showAudioSheet) {
@@ -69,6 +80,11 @@ fun TextStoryDialog(
             config,
             onPick = { picked -> track = picked; showAudioSheet = false },
             onDismiss = { showAudioSheet = false }
+        )
+    } else if (showStickerPicker) {
+        StoryStickerPickerDialog(
+            onAdd = { added -> stickers = stickers + added; showStickerPicker = false },
+            onDismiss = { showStickerPicker = false }
         )
     } else {
         AlertDialog(
@@ -124,11 +140,45 @@ fun TextStoryDialog(
                             Text(if (chosen == null) tr("Add music to your story") else tr("Change story music"))
                         }
                     }
+                    // v7.2: interactive stickers — Poll, Question, Countdown.
+                    // Each added sticker is listed with its prompt and can be removed.
+                    stickers.forEach { sticker ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.BarChart, null, modifier = Modifier.padding(end = 8.dp))
+                            Text(
+                                sticker.question,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1
+                            )
+                            Text(
+                                when {
+                                    sticker.isPoll -> tr("Poll")
+                                    sticker.isQuestion -> tr("Question")
+                                    else -> tr("Countdown")
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            IconButton(onClick = { stickers = stickers - sticker }) {
+                                Icon(Icons.Default.Close, tr("Remove sticker"))
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showStickerPicker = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.BarChart, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (stickers.isEmpty()) tr("Add a sticker") else tr("Add another sticker"))
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { onPublish(text.trim(), track) },
+                    onClick = { onPublish(text.trim(), track, stickers) },
                     enabled = text.isNotBlank()
                 ) {
                     Icon(Icons.Default.TextFields, null)

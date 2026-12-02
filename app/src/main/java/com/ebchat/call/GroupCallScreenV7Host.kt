@@ -69,7 +69,7 @@ import androidx.core.content.ContextCompat
 import com.ebchat.data.Group
 import com.ebchat.data.User
 import com.ebchat.ui.tr
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import kotlinx.coroutines.delay
 import org.webrtc.SurfaceViewRenderer
 
@@ -112,7 +112,7 @@ fun GroupCallScreenV7Host(
     var joinRequested by remember { mutableStateOf(autoStart) }
     var showAddPeople by remember { mutableStateOf(false) }
     var sawLiveCall by remember { mutableStateOf(false) }
-    val localUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    val localUid = FirebaseAuthSafe.currentUserUid().orEmpty()
 
     BackHandler(enabled = started && state.status !in listOf("idle", "ended", "failed")) { onMinimize() }
 

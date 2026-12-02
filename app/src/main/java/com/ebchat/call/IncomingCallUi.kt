@@ -2,6 +2,7 @@ package com.ebchat.call
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import com.ebchat.ui.ConvoPinkGlass
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -90,10 +91,12 @@ fun IncomingCallBackdrop(accent: Color, modifier: Modifier = Modifier) {
         val w = size.width; val h = size.height
         val center = Offset(w / 2f, h * .33f)
         // Slow rotating conic light behind the caller.
+        // v7.2 follow-up: the extra stops were violet + cyan — now violet-pink +
+        // rose, so the beam is pink on black like the rest of the skin.
         rotate(spin, center) {
             drawCircle(
                 Brush.sweepGradient(
-                    listOf(Color.Transparent, accent.copy(alpha = .22f), Color.Transparent, Color(0xFF7C4DFF).copy(alpha = .16f), Color.Transparent, Color(0xFF00E5FF).copy(alpha = .14f), Color.Transparent),
+                    listOf(Color.Transparent, accent.copy(alpha = .22f), Color.Transparent, ConvoPinkGlass.VioletPink.copy(alpha = .16f), Color.Transparent, ConvoPinkGlass.Rose.copy(alpha = .14f), Color.Transparent),
                     center
                 ),
                 radius = h, center = center

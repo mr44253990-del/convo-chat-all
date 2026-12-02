@@ -41,14 +41,16 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Brand colours of the Convo mark (cyan → blue → violet → pink). */
+/** Brand colours of the Convo mark — v7.2 black + pink: the ring and wordmark run
+ * hot pink → deep pink → violet-pink (the ConvoPinkGlass sent-bubble gradient).
+ * The Cyan/Blue/Violet constants stay only for the login aurora background. */
 object ConvoBrand {
     val Cyan = Color(0xFF22D3EE)
     val Blue = Color(0xFF3B5BFF)
     val Violet = Color(0xFF8B3DFF)
     val Pink = Color(0xFFFF3D9A)
     val Ink = Color(0xFF1B1446)
-    val gradient = listOf(Cyan, Blue, Violet, Pink)
+    val gradient = listOf(ConvoPinkGlass.HotPink, ConvoPinkGlass.DeepPink, ConvoPinkGlass.VioletPink, ConvoPinkGlass.Pink)
 }
 
 /**
@@ -82,8 +84,8 @@ fun DrawScope.drawConvoMark(dotPhase: Float, shimmerDeg: Float, bubbleColor: Col
     rotate(shimmerDeg * 0.05f, c) {
         drawArc(
             brush = Brush.sweepGradient(
-                0.0f to ConvoBrand.Pink, 0.15f to ConvoBrand.Pink, 0.35f to ConvoBrand.Violet,
-                0.55f to ConvoBrand.Blue, 0.72f to ConvoBrand.Cyan, 0.86f to ConvoBrand.Violet, 1f to ConvoBrand.Pink,
+                0.0f to ConvoPinkGlass.Pink, 0.15f to ConvoPinkGlass.Pink, 0.35f to ConvoPinkGlass.VioletPink,
+                0.55f to ConvoPinkGlass.DeepPink, 0.72f to ConvoPinkGlass.Rose, 0.86f to ConvoPinkGlass.VioletPink, 1f to ConvoPinkGlass.Pink,
                 center = c
             ),
             startAngle = 48f, sweepAngle = 264f, useCenter = false,
@@ -135,14 +137,14 @@ fun ConvoWordmark(textColor: Color, modifier: Modifier = Modifier, logoSize: Dp 
             )
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.width(26.dp).height(2.dp)) { drawRoundRect(ConvoBrand.Cyan, cornerRadius = CornerRadius(4f)) }
+            Canvas(Modifier.width(26.dp).height(2.dp)) { drawRoundRect(ConvoPinkGlass.Rose, cornerRadius = CornerRadius(4f)) }
             Spacer(Modifier.width(8.dp))
             Text(
                 "CHAT",
-                style = TextStyle(brush = Brush.horizontalGradient(listOf(ConvoBrand.Blue, ConvoBrand.Violet, ConvoBrand.Pink)), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp)
+                style = TextStyle(brush = Brush.horizontalGradient(listOf(ConvoPinkGlass.HotPink, ConvoPinkGlass.DeepPink, ConvoPinkGlass.VioletPink)), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp)
             )
             Spacer(Modifier.width(2.dp))
-            Canvas(Modifier.width(26.dp).height(2.dp)) { drawRoundRect(ConvoBrand.Pink, cornerRadius = CornerRadius(4f)) }
+            Canvas(Modifier.width(26.dp).height(2.dp)) { drawRoundRect(ConvoPinkGlass.Pink, cornerRadius = CornerRadius(4f)) }
         }
     }
 }
@@ -199,13 +201,13 @@ fun LoginBrandHero(textColor: Color, milk: Boolean, modifier: Modifier = Modifie
             Canvas(Modifier.fillMaxSize()) {
                 val c = center
                 val r = size.minDimension / 2
-                drawCircle(Brush.radialGradient(listOf(ConvoBrand.Violet.copy(alpha = .45f * glow), Color.Transparent), c, r), r, c)
+                drawCircle(Brush.radialGradient(listOf(ConvoPinkGlass.VioletPink.copy(alpha = .45f * glow), Color.Transparent), c, r), r, c)
                 rotate(spin, c) {
                     drawCircle(
-                        Brush.sweepGradient(listOf(Color.Transparent, ConvoBrand.Cyan.copy(alpha = .9f), Color.Transparent, ConvoBrand.Pink.copy(alpha = .9f), Color.Transparent), c),
+                        Brush.sweepGradient(listOf(Color.Transparent, ConvoPinkGlass.Rose.copy(alpha = .9f), Color.Transparent, ConvoBrand.Pink.copy(alpha = .9f), Color.Transparent), c),
                         r * .86f, c, style = Stroke(1.6.dp.toPx())
                     )
-                    drawCircle(ConvoBrand.Cyan, 3.dp.toPx(), Offset(c.x, c.y - r * .86f))
+                    drawCircle(ConvoPinkGlass.Rose, 3.dp.toPx(), Offset(c.x, c.y - r * .86f))
                     drawCircle(ConvoBrand.Pink, 2.4.dp.toPx(), Offset(c.x, c.y + r * .86f))
                 }
                 // Sparks
@@ -219,11 +221,11 @@ fun LoginBrandHero(textColor: Color, milk: Boolean, modifier: Modifier = Modifie
         }
         Text("Convo", style = TextStyle(color = textColor, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.width(22.dp).height(2.dp)) { drawRoundRect(ConvoBrand.Cyan, cornerRadius = CornerRadius(4f)) }
+            Canvas(Modifier.width(22.dp).height(2.dp)) { drawRoundRect(ConvoPinkGlass.Rose, cornerRadius = CornerRadius(4f)) }
             Spacer(Modifier.width(8.dp))
-            Text("CHAT", style = TextStyle(brush = Brush.horizontalGradient(listOf(ConvoBrand.Blue, ConvoBrand.Violet, ConvoBrand.Pink)), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp))
+            Text("CHAT", style = TextStyle(brush = Brush.horizontalGradient(listOf(ConvoPinkGlass.HotPink, ConvoPinkGlass.DeepPink, ConvoPinkGlass.VioletPink)), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp))
             Spacer(Modifier.width(2.dp))
-            Canvas(Modifier.width(22.dp).height(2.dp)) { drawRoundRect(ConvoBrand.Pink, cornerRadius = CornerRadius(4f)) }
+            Canvas(Modifier.width(22.dp).height(2.dp)) { drawRoundRect(ConvoPinkGlass.Pink, cornerRadius = CornerRadius(4f)) }
         }
     }
 }

@@ -164,7 +164,13 @@ data class CachedStory(
     val audioArtist: String = "",
     val audioProvider: String = "",
     /** Phase F (§8.4): Premium highlight — survives the 12-hour story expiry. */
-    val highlighted: Boolean = false
+    val highlighted: Boolean = false,
+    /**
+     * v7.2 — interactive stickers (Poll / Question / Countdown) as JSON, so a
+     * cached story still shows its sticker offline. Pre-v17 rows get "[]" from
+     * the migration default, i.e. a plain story with no sticker.
+     */
+    val stickersJson: String = "[]"
 ) {
     fun toStory(): Story {
         val reactionsMap = mutableMapOf<String, String>()
@@ -202,7 +208,7 @@ data class CachedStory(
 
         val counts = mutableMapOf<String, Int>()
         runCatching { JSONObject(viewCountsJson).let { obj -> obj.keys().forEach { key -> counts[key] = obj.optInt(key, 0) } } }
-        return Story(id = id, senderId = senderId, senderName = senderName, senderProfilePic = senderProfilePic, imageUrl = imageUrl, videoUrl = videoUrl, text = text, timestamp = timestamp, reactions = reactionsMap, comments = commentList, viewers = viewerList, viewCounts = counts, spotlightUntil = spotlightUntil, audioUrl = audioUrl, audioTitle = audioTitle, audioArtist = audioArtist, audioProvider = audioProvider, highlighted = highlighted)
+        return Story(id = id, senderId = senderId, senderName = senderName, senderProfilePic = senderProfilePic, imageUrl = imageUrl, videoUrl = videoUrl, text = text, timestamp = timestamp, reactions = reactionsMap, comments = commentList, viewers = viewerList, viewCounts = counts, spotlightUntil = spotlightUntil, audioUrl = audioUrl, audioTitle = audioTitle, audioArtist = audioArtist, audioProvider = audioProvider, highlighted = highlighted, stickers = StorySticker.decodeList(stickersJson))
     }
 
     companion object {
@@ -228,11 +234,37 @@ data class CachedStory(
                 reactionsObj.toString(), commentsArr.toString(), JSONArray(story.viewers).toString(),
                 JSONObject(story.viewCounts).toString(), story.spotlightUntil,
                 story.audioUrl, story.audioTitle, story.audioArtist, story.audioProvider,
-                story.highlighted
+                story.highlighted, StorySticker.encodeList(story.stickers)
             )
         }
     }
 }
+
+/**
+ * v7.2 — one viewer's response to one story sticker, stored locally only.
+ *
+ * Poll votes and Question answers cannot live in the Firestore story document:
+ * the rules (`firestore.rules`, `stories` match) only let a non-owner update
+ * `views` / `viewers` / `reactions` / `comments`, so a vote written there would
+ * be rejected. The composite key (storyId, stickerId, voterId) is the
+ * one-vote / one-answer rule: re-voting or re-answering REPLACE-writes the same
+ * row instead of adding a second vote. `optionIndex` is -1 for a Question
+ * answer; `answerText` is empty for a Poll vote. Counts shown in the viewer are
+ * counted from these real rows — nothing is ever invented.
+ */
+@Entity(
+    tableName = "story_sticker_responses",
+    primaryKeys = ["storyId", "stickerId", "voterId"]
+)
+data class CachedStickerResponse(
+    val storyId: String,
+    val stickerId: String,
+    val voterId: String,
+    val voterName: String,
+    val optionIndex: Int,
+    val answerText: String,
+    val timestamp: Long
+)
 
 @Entity(tableName = "cached_posts")
 data class CachedPost(
@@ -504,6 +536,16 @@ interface CacheDao {
     @Query("DELETE FROM cached_stories WHERE id = :storyId")
     suspend fun deleteStory(storyId: String)
 
+    // v7.2 — story sticker responses (local-only; see CachedStickerResponse).
+    @Query("SELECT * FROM story_sticker_responses WHERE storyId = :storyId ORDER BY timestamp ASC")
+    fun getStickerResponses(storyId: String): Flow<List<CachedStickerResponse>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStickerResponse(response: CachedStickerResponse)
+
+    @Query("DELETE FROM story_sticker_responses WHERE storyId = :storyId")
+    suspend fun deleteStickerResponses(storyId: String)
+
 
     @Query("SELECT * FROM cached_posts ORDER BY timestamp DESC")
     fun getAllPosts(): Flow<List<CachedPost>>
@@ -560,9 +602,10 @@ interface CacheDao {
         CachedPost::class,
         CachedGroup::class,
         CachedGroupMessage::class,
-        CachedActivityNotification::class
+        CachedActivityNotification::class,
+        CachedStickerResponse::class
     ],
-        version = 16,
+        version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -648,6 +691,22 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE cached_group_messages ADD COLUMN replyToSenderName TEXT")
             }
         }
+        // v7.2 — story stickers. The new `stickersJson` column defaults to "[]"
+        // so every pre-v17 story/highlight keeps its rows and simply has no
+        // sticker; the responses table is new and starts empty. Nothing is
+        // dropped or rewritten.
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_stories ADD COLUMN stickersJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `story_sticker_responses` (" +
+                        "`storyId` TEXT NOT NULL, `stickerId` TEXT NOT NULL, `voterId` TEXT NOT NULL, " +
+                        "`voterName` TEXT NOT NULL, `optionIndex` INTEGER NOT NULL, " +
+                        "`answerText` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`storyId`, `stickerId`, `voterId`))"
+                )
+            }
+        }
         // Phase F (§8.4): Premium story highlights survive in the offline cache.
         private val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -678,7 +737,7 @@ abstract class AppDatabase : RoomDatabase() {
                         context.applicationContext,
                         AppDatabase::class.java,
                         "firechat_offline_cache_db"
-                    ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                    ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                         .fallbackToDestructiveMigration()
                         .build()
                         .also { it.openHelper.writableDatabase }
@@ -693,7 +752,7 @@ abstract class AppDatabase : RoomDatabase() {
         /** Session-only cache: same schema, nothing persisted. Used when the disk DB fails. */
         fun getInMemoryDatabase(context: Context): AppDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, AppDatabase::class.java)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .build()
     }
 }

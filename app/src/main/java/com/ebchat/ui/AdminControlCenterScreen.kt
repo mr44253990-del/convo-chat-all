@@ -116,6 +116,11 @@ fun AdminControlCenterScreen(
         mutableStateOf(((flagshipConfig.maintenanceEndsAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L).toString().takeIf { flagshipConfig.maintenanceEndsAt > System.currentTimeMillis() } ?: "0")
     }
     var reelsEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsEnabled) }
+    var reelsPexelsEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsPexelsEnabled) }
+    var reelsPixabayEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsPixabayEnabled) }
+    var reelsCoverrEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsCoverrEnabled) }
+    var reelsArchiveEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsArchiveEnabled) }
+    var reelsWikimediaEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.reelsWikimediaEnabled) }
     var assistantEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.assistantEnabled) }
     var locationSharingEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.locationSharingEnabled) }
     var autoSaveReceivedFilesEnabled by remember(flagshipConfig) { mutableStateOf(flagshipConfig.autoSaveReceivedFilesEnabled) }
@@ -1119,10 +1124,23 @@ fun AdminControlCenterScreen(
                         AdminPanelCard("Reels experience", "Turn Reels on/off for everyone, or open TikTok.com inside the Reels tab", Icons.Outlined.SmartDisplay) {
                             AdminSwitchRow("Show Reels to users", "Off hides the Reels tab, the Reel option in Create and reel posts in the feed for every user (admins still see them).", reelsEnabled, { reelsEnabled = it })
                             HorizontalDivider()
+                            Text("Online video providers (Worker /reels/feed)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Each switch controls one stock-video provider in the online reels feed. All are on by default; a provider that is off is never asked for videos. The Worker already filters on these — no Worker change is needed. The online feed appends stock videos after the user's own reels; when every provider is off, no online videos are fetched.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AdminSwitchRow("Pexels", "Stock video · needs the PEXELS_API_KEY Worker secret; skipped when the secret is missing.", reelsPexelsEnabled, { reelsPexelsEnabled = it })
+                            AdminSwitchRow("Pixabay", "Stock video · needs the PIXABAY_API_KEY Worker secret; skipped when the secret is missing.", reelsPixabayEnabled, { reelsPixabayEnabled = it })
+                            AdminSwitchRow("Coverr", "Stock video · needs the COVERR_API_KEY Worker secret; skipped when the secret is missing. Free tier requires attribution.", reelsCoverrEnabled, { reelsCoverrEnabled = it })
+                            AdminSwitchRow("Internet Archive", "Public-domain films (Prelinger) · no key needed.", reelsArchiveEnabled, { reelsArchiveEnabled = it })
+                            AdminSwitchRow("Wikimedia Commons", "Freely licensed video (WebM/VP9) · no key needed. Licence and attribution travel with each video.", reelsWikimediaEnabled, { reelsWikimediaEnabled = it })
+                            HorizontalDivider()
                             AdminSwitchRow("TikTok browser mode", "When on, the Reels tab opens TikTok in an embedded browser; Convo's reel description, like, comment, share and action controls are not shown.", tiktokModeEnabled, { tiktokModeEnabled = it })
                             AdminInlineInfo("External-app and intent links are blocked. The browser best-effort chooses TikTok's exact ‘Not now’ option if the app-open prompt appears; TikTok can change or block WebView behavior.")
                             Button(onClick = {
-                                viewModel.updateFlagshipFields(mapOf("tiktokModeEnabled" to tiktokModeEnabled, "reelsEnabled" to reelsEnabled)) { ok ->
+                                viewModel.updateFlagshipFields(mapOf(
+                                    "tiktokModeEnabled" to tiktokModeEnabled, "reelsEnabled" to reelsEnabled,
+                                    "reelsPexelsEnabled" to reelsPexelsEnabled, "reelsPixabayEnabled" to reelsPixabayEnabled,
+                                    "reelsCoverrEnabled" to reelsCoverrEnabled, "reelsArchiveEnabled" to reelsArchiveEnabled,
+                                    "reelsWikimediaEnabled" to reelsWikimediaEnabled
+                                )) { ok ->
                                     Toast.makeText(context, if (ok) "Reels experience saved" else "Could not save Reels experience", Toast.LENGTH_LONG).show()
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Save, null); Spacer(Modifier.width(7.dp)); Text("Save Reels experience") }

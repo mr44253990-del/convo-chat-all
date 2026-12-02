@@ -2,6 +2,7 @@ package com.ebchat.call
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import com.ebchat.ui.ConvoPinkGlass
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +26,11 @@ object CallSkinPreferences {
 
     val options = listOf(
         // Premium (v4.5.0 call skin refresh)
-        CallSkinOption("liquid_glass", "Liquid Glass", listOf(Color(0xFF070B1A), Color(0xFF1B2A5C), Color(0xFF0A1F2E)), Color(0xFF8FB8FF), Color(0xEE101A33), "aurora", "Premium"),
+        // v7.2 follow-up: the default skin is now "Midnight Rose" — the black + pink
+        // ConvoPinkGlass language (same stops as the Midnight Rose chat theme), so
+        // legacy call screens open on black + pink instead of the old blue. The id
+        // stays "liquid_glass" so saved preferences keep resolving.
+        CallSkinOption("liquid_glass", "Midnight Rose", listOf(ConvoPinkGlass.Ink, Color(0xFF1A0A1E), ConvoPinkGlass.Pink.copy(.32f)), ConvoPinkGlass.Pink, ConvoPinkGlass.Ink.copy(alpha = .93f), "aurora", "Premium"),
         CallSkinOption("midnight_pro", "Midnight Pro", listOf(Color(0xFF05060C), Color(0xFF151B33), Color(0xFF060810)), Color(0xFF7C9CFF), Color(0xEE0C1020), "stars", "Premium"),
         CallSkinOption("emerald_pro", "Emerald Pro", listOf(Color(0xFF02110C), Color(0xFF0B4634), Color(0xFF03140F)), Color(0xFF4CF0B0), Color(0xEE062B20), "waves", "Premium"),
         CallSkinOption("sakura", "Sakura Night", listOf(Color(0xFF14070F), Color(0xFF4B1A3A), Color(0xFF1A0A18)), Color(0xFFFFA6D1), Color(0xEE2A1024), "petals", "Premium"),

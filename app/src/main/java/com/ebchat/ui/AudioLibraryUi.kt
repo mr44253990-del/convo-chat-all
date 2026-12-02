@@ -76,12 +76,14 @@ fun enabledAudioSources(config: FlagshipConfig): List<String> = if (!config.audi
     if (config.audioDeezerEnabled) add("deezer")
     if (config.audioRadioEnabled) add("radio")
     if (config.audioOpenverseEnabled) add("openverse")
-    // Free Music Archive, ccMixter, Wikimedia Commons and Internet Archive audio need
-    // no key and have no admin switch: they are on whenever the library is.
+    // Free Music Archive has no admin switch: it is on whenever the library is,
+    // served from the public archive.org mirror (FMA's own API is shut down — see
+    // AudioLibraryApi). ccMixter, Wikimedia Commons and Internet Archive audio each
+    // have an admin switch (all default ON); a switched-off provider is not queried.
     add("fma")
-    add("ccmixter")
-    add("wikimedia")
-    add("archive")
+    if (config.audioCcmixterEnabled) add("ccmixter")
+    if (config.audioWikimediaEnabled) add("wikimedia")
+    if (config.audioArchiveEnabled) add("archive")
     if (config.audioJamendoEnabled && config.audioJamendoClientId.isNotBlank()) add("jamendo")
     if (config.audioFreesoundEnabled && config.audioFreesoundKey.isNotBlank()) add("freesound")
 }
@@ -406,6 +408,10 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
     var jamendoId by remember(config.updatedAt) { mutableStateOf(config.audioJamendoClientId) }
     var freesound by remember(config.updatedAt) { mutableStateOf(config.audioFreesoundEnabled) }
     var freesoundKey by remember(config.updatedAt) { mutableStateOf(config.audioFreesoundKey) }
+    var ccmixter by remember(config.updatedAt) { mutableStateOf(config.audioCcmixterEnabled) }
+    var wikimedia by remember(config.updatedAt) { mutableStateOf(config.audioWikimediaEnabled) }
+    var archive by remember(config.updatedAt) { mutableStateOf(config.audioArchiveEnabled) }
+    var fmaKey by remember(config.updatedAt) { mutableStateOf(config.audioFmaApiKey) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf("") }
     var showPreview by remember { mutableStateOf(false) }
@@ -414,7 +420,9 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
         audioAudiusAppName = appName.trim().ifBlank { "ConvoChat" }, audioAudiusHost = host.trim().ifBlank { "https://discoveryprovider.audius.co" },
         audioItunesCountry = country.trim().uppercase().take(2).ifBlank { "US" },
         audioDeezerEnabled = deezer, audioOpenverseEnabled = openverse, audioJamendoEnabled = jamendo, audioJamendoClientId = jamendoId.trim(),
-        audioFreesoundEnabled = freesound, audioFreesoundKey = freesoundKey.trim()
+        audioFreesoundEnabled = freesound, audioFreesoundKey = freesoundKey.trim(),
+        audioCcmixterEnabled = ccmixter, audioWikimediaEnabled = wikimedia, audioArchiveEnabled = archive,
+        audioFmaApiKey = fmaKey.trim()
     )
     if (showPreview) AudioLibrarySheet(draft().copy(audioLibraryEnabled = true), onPick = {}, onDismiss = { showPreview = false })
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -431,7 +439,7 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
                 Text(if (enabled) "ON — music is available in posts and stories for everyone" else "OFF — hidden from every user", color = Color.White.copy(alpha = .88f), fontSize = 12.sp)
             }
             // Master switch: ON turns every catalogue on, OFF turns every catalogue off.
-            Switch(checked = enabled, onCheckedChange = { on -> enabled = on; audius = on; itunes = on; radio = on; deezer = on; openverse = on; jamendo = on; freesound = on })
+            Switch(checked = enabled, onCheckedChange = { on -> enabled = on; audius = on; itunes = on; radio = on; deezer = on; openverse = on; jamendo = on; freesound = on; ccmixter = on; wikimedia = on; archive = on })
         }
         Text("Catalogues (all follow the master switch)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         listOf(
@@ -441,14 +449,17 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
             Triple("Deezer", "30-second previews, very large catalogue · no key", "deezer"),
             Triple("Openverse", "Free, openly licensed music and sounds · no key", "openverse"),
             Triple("Jamendo", "Full indie tracks · needs the free client id below", "jamendo"),
-            Triple("Freesound", "Sound effects, loops and clips · needs the free API key below", "freesound")
+            Triple("Freesound", "Sound effects, loops and clips · needs the free API key below", "freesound"),
+            Triple("ccMixter", "Creative Commons remixes and originals · no key", "ccmixter"),
+            Triple("Wikimedia Commons", "Freely licensed music and recordings · no key", "wikimedia"),
+            Triple("Internet Archive", "Full recordings, live music, podcasts, old radio · no key", "archive")
         ).forEach { (title, sub, key) ->
-            val value = when (key) { "audius" -> audius; "itunes" -> itunes; "deezer" -> deezer; "openverse" -> openverse; "jamendo" -> jamendo; "freesound" -> freesound; else -> radio }
+            val value = when (key) { "audius" -> audius; "itunes" -> itunes; "deezer" -> deezer; "openverse" -> openverse; "jamendo" -> jamendo; "freesound" -> freesound; "ccmixter" -> ccmixter; "wikimedia" -> wikimedia; "archive" -> archive; else -> radio }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(sourceColors(key))), contentAlignment = Alignment.Center) { Icon(when (key) { "radio" -> Icons.Default.Radio; "itunes", "deezer" -> Icons.Default.MusicNote; "openverse" -> Icons.Default.Public; else -> Icons.Default.GraphicEq }, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp); Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                Switch(checked = value && enabled, enabled = enabled, onCheckedChange = { when (key) { "audius" -> audius = it; "itunes" -> itunes = it; "deezer" -> deezer = it; "openverse" -> openverse = it; "jamendo" -> jamendo = it; "freesound" -> freesound = it; else -> radio = it } })
+                Switch(checked = value && enabled, enabled = enabled, onCheckedChange = { when (key) { "audius" -> audius = it; "itunes" -> itunes = it; "deezer" -> deezer = it; "openverse" -> openverse = it; "jamendo" -> jamendo = it; "freesound" -> freesound = it; "ccmixter" -> ccmixter = it; "wikimedia" -> wikimedia = it; "archive" -> archive = it; else -> radio = it } })
             }
         }
         Text("API configuration", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -457,6 +468,7 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
         OutlinedTextField(country, { country = it.filter(Char::isLetter).take(2).uppercase() }, label = { Text("iTunes Store country (2 letters)") }, supportingText = { Text("US, GB, IN, BD … decides which songs are found.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(jamendoId, { jamendoId = it.trim().take(60) }, label = { Text("Jamendo client id (optional)") }, supportingText = { Text("Free at devportal.jamendo.com. Leave empty to hide Jamendo.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(freesoundKey, { freesoundKey = it.trim().take(80) }, label = { Text("Freesound API key (optional)") }, supportingText = { Text("Free at freesound.org/apiv2/apply. Leave empty to hide Freesound.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(fmaKey, { fmaKey = it.trim().take(80) }, label = { Text("FMA API key (optional)") }, supportingText = { Text(if (fmaKey.isBlank()) "Not set — FMA shut down its own API, so no new key can be issued. FMA tracks still come from the public archive.org mirror; the key is stored here for a future FMA API." else "Saved — stored in the app configuration like the Jamendo / Freesound keys. FMA's own API is shut down, so the key is not used yet.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 val d = draft()
@@ -464,7 +476,9 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
                     "audioLibraryEnabled" to d.audioLibraryEnabled, "audioAudiusEnabled" to d.audioAudiusEnabled, "audioItunesEnabled" to d.audioItunesEnabled,
                     "audioRadioEnabled" to d.audioRadioEnabled, "audioAudiusAppName" to d.audioAudiusAppName, "audioAudiusHost" to d.audioAudiusHost, "audioItunesCountry" to d.audioItunesCountry,
                     "audioDeezerEnabled" to d.audioDeezerEnabled, "audioOpenverseEnabled" to d.audioOpenverseEnabled, "audioJamendoEnabled" to d.audioJamendoEnabled, "audioJamendoClientId" to d.audioJamendoClientId,
-                    "audioFreesoundEnabled" to d.audioFreesoundEnabled, "audioFreesoundKey" to d.audioFreesoundKey
+                    "audioFreesoundEnabled" to d.audioFreesoundEnabled, "audioFreesoundKey" to d.audioFreesoundKey,
+                    "audioCcmixterEnabled" to d.audioCcmixterEnabled, "audioWikimediaEnabled" to d.audioWikimediaEnabled, "audioArchiveEnabled" to d.audioArchiveEnabled,
+                    "audioFmaApiKey" to d.audioFmaApiKey
                 )) { ok -> Toast.makeText(context, if (ok) (if (d.audioLibraryEnabled) "Saved — audio library is ON for everyone" else "Saved — audio library is OFF for everyone") else "Could not save", Toast.LENGTH_LONG).show() }
             }, modifier = Modifier.weight(1f), shape = CircleShape) { Icon(Icons.Default.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save") }
             OutlinedButton(enabled = !testing, onClick = {
@@ -496,6 +510,6 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
                 }
             }, shape = CircleShape) { Text("Clear") }
         }
-        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. The Free Music Archive, ccMixter, Wikimedia Commons and Internet Archive audio are included automatically whenever the library is on (no key). Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story. Songs played or saved are cached on the device (max 200 MB) and play offline until the cache is cleared.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. ccMixter, Wikimedia Commons and Internet Archive audio can be switched off in the catalogue list above. The Free Music Archive is included whenever the library is on, served from the public archive.org mirror of the FMA collection — FMA shut down its own API, so the FMA key field above is stored but not used yet and no new key can be issued. Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story. Songs played or saved are cached on the device (max 200 MB) and play offline until the cache is cleared.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

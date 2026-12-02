@@ -31,9 +31,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ebchat.ui.ConvoPinkGlass
 import com.ebchat.ui.ConvoStickerView
 import com.ebchat.ui.ConvoStickers
-import com.google.firebase.auth.FirebaseAuth
+import com.ebchat.ui.FirebaseAuthSafe
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -86,7 +87,7 @@ fun CallQualityPill(connected: Boolean, accent: Color, modifier: Modifier = Modi
 fun CallReactionsLayer(active: Boolean, modifier: Modifier = Modifier) {
     val reactions = remember { mutableStateListOf<FloatingReaction>() }
     val haptics = LocalHapticFeedback.current
-    val myUid = remember { FirebaseAuth.getInstance().currentUser?.uid }
+    val myUid = remember { FirebaseAuthSafe.currentUserUid() }
     DisposableEffect(active) {
         val ref = if (active) CallEngine.reactionsRef() else null
         val startedAt = System.currentTimeMillis()
@@ -215,7 +216,9 @@ fun CallAuroraBackground(accent: Color, modifier: Modifier = Modifier) {
         }
         blob(w * (.25f + .18f * kotlin.math.cos(angle)), h * (.22f + .08f * kotlin.math.sin(angle)), w * .75f, accent.copy(alpha = .32f))
         blob(w * (.78f + .14f * kotlin.math.sin(angle * 1.3f)), h * (.55f + .1f * kotlin.math.cos(angle)), w * .65f, Color(0xFFFF6AD5).copy(alpha = .18f))
-        blob(w * (.4f + .2f * kotlin.math.sin(angle * .7f)), h * (.88f + .05f * kotlin.math.cos(angle * 1.6f)), w * .7f, Color(0xFF4DD0FF).copy(alpha = .2f))
+        // v7.2 follow-up: the third blob was cyan — now violet-pink, so the aurora
+        // behind call UI is pink on black like the rest of the skin.
+        blob(w * (.4f + .2f * kotlin.math.sin(angle * .7f)), h * (.88f + .05f * kotlin.math.cos(angle * 1.6f)), w * .7f, ConvoPinkGlass.VioletPink.copy(alpha = .2f))
         blob(w * (.6f + .22f * kotlin.math.cos(angle * .5f)), h * (.36f + .12f * kotlin.math.sin(angle * 1.1f)), w * .5f, accent.copy(alpha = .16f))
         // soft vignette keeps controls readable on every skin
         drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .28f), Color.Transparent, Color.Transparent, Color.Black.copy(alpha = .42f))))

@@ -110,9 +110,13 @@ import com.ebchat.data.Group
 import com.ebchat.data.MessageRequest
 import com.ebchat.data.Post
 import com.ebchat.data.PostComment
+import com.ebchat.data.ReelsFeedClient
+import com.ebchat.data.ReelsProviders
 import com.ebchat.video.SharedCachedVideo
 import com.ebchat.video.VideoPlayerManager
 import com.ebchat.data.Story
+import com.ebchat.data.CachedStickerResponse
+import com.ebchat.data.StorySticker
 import com.ebchat.data.User
 import com.ebchat.data.DeviceSession
 import com.google.firebase.auth.FirebaseAuth
@@ -321,6 +325,12 @@ fun HomeScreen(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateHub by remember { mutableStateOf(false) }
     var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
+    // v7.2: local sticker responses for the story on screen. The flow is
+    // remembered per story id ("" while no story is open → no rows), so the
+    // viewer re-counts live whenever a vote/answer lands.
+    val currentStoryId = selectedStoryIndex?.let { storyPlaybackQueue.getOrNull(it)?.id }.orEmpty()
+    val stickerResponsesFlow = remember(currentStoryId) { viewModel.stickerResponses(currentStoryId) }
+    val stickerResponses by stickerResponsesFlow.collectAsState(initial = emptyList())
     val premiumWelcomeKey = currentUser?.takeIf { it.isPremium && (it.premiumPlan == "lifetime" || it.premiumUntil > System.currentTimeMillis()) && it.premiumApprovedAt > 0 }?.let { "premium_${it.premiumApprovedAt}" }
     var showPremiumWelcome by remember(premiumWelcomeKey) { mutableStateOf(premiumWelcomeKey != null && !context.getSharedPreferences("convo_premium_welcome", Context.MODE_PRIVATE).getBoolean(premiumWelcomeKey, false)) }
     // v7.1 Phase F (§8.4): promo at most once per 3 days — dismissing or opening
@@ -2762,7 +2772,8 @@ fun HomeScreen(
                             onProfileSelected = onProfileSelected,
                             onCreateReel = { viewModel.prepareComposer("reel"); onCreatePost() },
                             onClose = { viewModel.setCurrentTab(0) },
-                            onPremium = onPremium
+                            onPremium = onPremium,
+                            enabledProviders = ReelsProviders.enabledIds(flagshipConfig)
                         )
                     }
                 }
@@ -3258,7 +3269,10 @@ fun HomeScreen(
                 selectedStoryIndex = idx
             },
             onSpotlight = { story -> viewModel.spotlightStory(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } },
-            onHighlight = { story -> viewModel.toggleStoryHighlight(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } }
+            onHighlight = { story -> viewModel.toggleStoryHighlight(story) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() } },
+            stickerResponses = stickerResponses,
+            onVotePoll = { story, sticker, option -> viewModel.voteOnPoll(story.id, sticker, option) { _, message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() } },
+            onAnswerQuestion = { story, sticker, answer -> viewModel.answerQuestion(story.id, sticker, answer) { _, message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() } }
         )
     }
 
@@ -3554,7 +3568,13 @@ fun FullScreenStoryViewer(
     onDelete: (Story) -> Unit,
     onSpotlight: (Story) -> Unit,
     onHighlight: (Story) -> Unit = {},
-    onJumpToIndex: (Int) -> Unit = {}
+    onJumpToIndex: (Int) -> Unit = {},
+    // v7.2 — story stickers. The caller collects the local responses for the
+    // story on screen and passes them in; votes/answers are local-only (see
+    // ChatViewModel.voteOnPoll) and the counts shown are real local counts.
+    stickerResponses: List<CachedStickerResponse> = emptyList(),
+    onVotePoll: (Story, StorySticker, Int) -> Unit = { _, _, _ -> },
+    onAnswerQuestion: (Story, StorySticker, String) -> Unit = { _, _, _ -> }
 ) {
     var replyText by remember(storyIndex) { mutableStateOf("") }
     // Phase B (§5): hold-to-pause, swipe-down-to-dismiss and an animated progress bar.
@@ -3610,7 +3630,8 @@ fun FullScreenStoryViewer(
                 // Animated progress (§5): image/text stories auto-advance after 5s;
                 // video stories advance on completion and the timer is only a 30s cap
                 // so a stuck video never freezes the viewer. Holding pauses it.
-                val storyDurationMs = if (story.videoUrl.isNotBlank()) 30_000L else 5_000L
+                // v7.2: a story with stickers gets 15s so there is time to vote/answer.
+                val storyDurationMs = if (story.videoUrl.isNotBlank()) 30_000L else if (story.stickers.isNotEmpty()) 15_000L else 5_000L
                 LaunchedEffect(story.id, paused) {
                     if (paused) return@LaunchedEffect
                     val startedAt = System.currentTimeMillis() - (progress * storyDurationMs).toLong()
@@ -3763,6 +3784,25 @@ fun FullScreenStoryViewer(
                         )
                         Spacer(Modifier.height(14.dp))
                     }
+                    // v7.2 — interactive stickers (Poll / Question / Countdown).
+                    // Rendered above the reactions so they stay tappable: this
+                    // bottom column sits on top of the tap-to-navigate layer,
+                    // like the reply field below it. Counts are real local
+                    // counts only — the card itself says so.
+                    if (story.stickers.isNotEmpty()) {
+                        val myUid = FirebaseAuthSafe.currentUserUid()
+                        story.stickers.forEach { sticker ->
+                            StoryStickerCard(
+                                sticker = sticker,
+                                myUid = myUid,
+                                responses = stickerResponses,
+                                isOwnStory = story.senderId == myUid,
+                                onVote = { option -> onVotePoll(story, sticker, option) },
+                                onAnswer = { answer -> onAnswerQuestion(story, sticker, answer) }
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
                     // Story music (§5): shown only when the story has a song — never an
                     // empty section. Tap opens the song details.
                     if (story.audioUrl.isNotBlank() || story.audioTitle.isNotBlank()) {
@@ -3863,21 +3903,68 @@ fun ReelsFeedScreen(
     onProfileSelected: (User) -> Unit,
     onCreateReel: () -> Unit,
     onClose: () -> Unit,
-    onPremium: () -> Unit = {}
+    onPremium: () -> Unit = {},
+    /** Worker provider ids the online feed may use ([ReelsProviders.enabledIds]). Empty = never call the feed. */
+    enabledProviders: List<String> = ReelsProviders.allIds
 ) {
     val context = LocalContext.current
     // Phase F (§8.4): saved offline reels (Premium) live in this dialog.
     var showSavedReels by remember { mutableStateOf(false) }
     var savedVersion by remember { mutableIntStateOf(0) }
     var playSavedIndex by remember { mutableStateOf<Int?>(null) }
+    // v7.2: online stock-video reels from the Worker (GET /reels/feed, API 56).
+    // They are appended after the user's own reels and play through the same
+    // Media3 cache. When the Worker is down, errors, or no provider is enabled,
+    // onlineReels stays empty and the screen falls back to exactly what it
+    // showed before — the user's own reels. There is no app-side direct-provider
+    // feed to fall back to: the old path fetched provider pages directly only
+    // for admin link imports, and provider API keys must never live in app code
+    // (docs/reels-providers-v72.md).
+    var onlineReels by remember { mutableStateOf<List<Post>>(emptyList()) }
+    var onlineHasMore by remember { mutableStateOf(true) }
+    var onlineLoading by remember { mutableStateOf(false) }
+    var onlineNextPage by remember { mutableIntStateOf(1) }
+    var onlineRetryAt by remember { mutableLongStateOf(0L) }
+    val onlineScope = rememberCoroutineScope()
+    fun loadOnlineReels() {
+        if (onlineLoading || !onlineHasMore || enabledProviders.isEmpty()) return
+        if (System.currentTimeMillis() < onlineRetryAt) return
+        val page = onlineNextPage
+        onlineLoading = true
+        onlineScope.launch {
+            try {
+                val result = ReelsFeedClient.fetchPage(page = page, providers = enabledProviders)
+                val knownIds = posts.map { it.id }.toSet() + onlineReels.map { it.id }.toSet()
+                val knownUrls = posts.map { it.videoUrl }.toSet() + onlineReels.map { it.videoUrl }.toSet()
+                onlineReels = onlineReels + result.posts.filter { it.id !in knownIds && it.videoUrl !in knownUrls }
+                onlineHasMore = result.hasMore
+                onlineNextPage = page + 1
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                // Worker down / feed error: keep the user reels; retry at most
+                // once a minute when the user scrolls near the end again.
+                onlineRetryAt = System.currentTimeMillis() + 60_000L
+            } finally {
+                onlineLoading = false
+            }
+        }
+    }
+    // Reload from page 1 whenever the enabled-provider list changes (admin switch).
+    LaunchedEffect(enabledProviders) {
+        onlineReels = emptyList()
+        onlineHasMore = true
+        onlineNextPage = 1
+        onlineRetryAt = 0L
+        loadOnlineReels()
+    }
     val savedReels = remember(showSavedReels, savedVersion) {
         OfflineReels.list(context).map { saved ->
             Post(id = saved.postId, videoUrl = saved.file.absolutePath, senderName = "Saved reel", timestamp = saved.savedAt)
         }
     }
-    val reels = remember(posts) {
+    val reels = remember(posts, onlineReels) {
         posts.filter { (it.videoUrl.isNotBlank() || it.thumbnailUrl.isNotBlank()) && (it.isReel || it.r2ObjectKeys.isNotEmpty()) && !it.isAdminReel }
-            .sortedWith(compareByDescending<Post> { it.timestamp }.thenBy { it.id })
+            .sortedWith(compareByDescending<Post> { it.timestamp }.thenBy { it.id }) + onlineReels
     }
     if (reels.isEmpty()) {
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3903,6 +3990,8 @@ fun ReelsFeedScreen(
     LaunchedEffect(reels, pager) {
         snapshotFlow { pager.currentPage }.collect { page ->
             VideoPlayerManager.preload(context, (1..3).map { offset -> reels[(page + offset) % reels.size].videoUrl })
+            // Endless scroll: pull the next Worker page before the user runs out.
+            if (page % reels.size >= reels.size - 4) loadOnlineReels()
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -4145,7 +4234,8 @@ private fun ImmersiveVideoPage(
             }
             ReelSideAction(Icons.Outlined.ChatBubbleOutline, post.comments.size.toString()) { showComments = true }
             ReelSideAction(Icons.Default.Share, "Share") {
-                val shareText = listOf(post.title, post.text, post.videoUrl).filter { it.isNotBlank() }.joinToString("\n")
+                // v7.2: online reels share the provider page (sourceUrl) for attribution.
+                val shareText = listOf(post.title, post.text, post.videoUrl, post.sourceUrl).filter { it.isNotBlank() }.joinToString("\n")
                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareText) }, "Share reel"))
             }
             // Phase F (§8.4): offline save is Premium-gated for real — a free user
@@ -4172,6 +4262,8 @@ private fun ImmersiveVideoPage(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(post.senderName, color = Color.White, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
                 if (post.feeling.isNotBlank()) Text("  • ${post.feeling}", color = Color.White.copy(alpha = .72f))
+                // v7.2: online reels show their stock provider (blank for user reels).
+                if (post.providerName.isNotBlank()) Text("  • ${post.providerName}", color = Color.White.copy(alpha = .72f))
             }
             if (post.title.isNotBlank()) Text(post.title, color = Color.White, fontWeight = FontWeight.Bold)
             if (post.text.isNotBlank()) Text(
@@ -4669,13 +4761,14 @@ fun StoriesHorizontalSection(
         )
     }
 
-    // v7.2: text story composer — publishes through the existing uploadStory().
+    // v7.2: text story composer — publishes through the existing uploadStory(),
+    // now also carrying any stickers the user added in the composer.
     if (showTextStory) {
         TextStoryDialog(
             config = storyFlagshipConfig,
-            onPublish = { text, audio ->
+            onPublish = { text, audio, stickers ->
                 showTextStory = false
-                viewModel.uploadStory(text = text, imageUrl = "", videoUrl = "", audio = audio) {
+                viewModel.uploadStory(text = text, imageUrl = "", videoUrl = "", audio = audio, stickers = stickers) {
                     Toast.makeText(context, "Text story published", Toast.LENGTH_SHORT).show()
                 }
             },

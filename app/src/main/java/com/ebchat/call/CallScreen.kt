@@ -5,6 +5,7 @@ import androidx.compose.ui.draw.shadow
 
 import com.ebchat.ui.CallHistory
 
+import com.ebchat.ui.ConvoPinkGlass
 import com.ebchat.ui.ThemeTextureLayer
 import android.Manifest
 import android.app.Activity
@@ -433,7 +434,8 @@ fun CallScreen(
         if (flashOn) Box(
             Modifier.fillMaxSize()
                 .border(34.dp, Color.White, RoundedCornerShape(0.dp))
-                .border(72.dp, Brush.radialGradient(listOf(Color.Transparent, Color(0xFFFFF4E0).copy(alpha = .55f))), RoundedCornerShape(0.dp))
+                // v7.2 follow-up: selfie-light glow is pink now, not warm amber.
+                .border(72.dp, Brush.radialGradient(listOf(Color.Transparent, ConvoPinkGlass.Rose.copy(alpha = .55f))), RoundedCornerShape(0.dp))
         )
         if (canMinimize && (controlsVisible || !effectiveVideo)) IconButton(
             onClick = onMinimize,
@@ -446,7 +448,8 @@ fun CallScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Shield, null, tint = Color(0xFF39C8FF), modifier = Modifier.size(16.dp))
+            // v7.2 follow-up: "Secure Call" shield is rose pink, not the old cyan.
+            Icon(Icons.Default.Shield, null, tint = ConvoPinkGlass.Rose, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Secure Call", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
         }
