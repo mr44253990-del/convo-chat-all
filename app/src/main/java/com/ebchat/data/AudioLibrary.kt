@@ -316,7 +316,7 @@ object AudioLibraryApi {
      * Verified live: the MediaWiki API with generator=search over the File namespace
      * (gsrsearch=filetype:audio <q>, gsrnamespace=6) returns query.pages keyed by
      * pageid; imageinfo[0] carries the direct upload.wikimedia.org url, the mime type
-     * (audio/*, or application/ogg for Ogg Vorbis/Opus) and a duration in seconds.
+     * (audio/..., or application/ogg for Ogg Vorbis/Opus) and a duration in seconds.
      */
     private fun wikimedia(query: String): List<AudioTrack> {
         val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search" +

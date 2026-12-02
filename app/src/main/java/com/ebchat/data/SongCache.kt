@@ -1,12 +1,14 @@
 package com.ebchat.data
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +30,8 @@ import java.util.concurrent.TimeUnit
  * VideoPlayerManager, but a separate directory and database so the two never share
  * state), and play back from it without re-downloading, even offline.
  *
- * - Directory: <cacheDir>/media3_song_cache, plus a small "song_cache.db" index database.
+ * - Directory: <cacheDir>/media3_song_cache. The cache index lives in the shared
+ *   default Media3 database (same as the reels cache); only this directory is ever deleted.
  *   cacheDir survives app restarts; Android may purge it under storage pressure and the
  *   admin panel can clear it — either way the UI never claims a track is cached unless
  *   [isCached] really finds the whole file in the cache right now.
@@ -43,7 +46,10 @@ import java.util.concurrent.TimeUnit
 @UnstableApi
 object SongCache {
     private const val CACHE_DIR_NAME = "media3_song_cache"
-    private const val DATABASE_NAME = "song_cache.db"
+    // NOTE: Media3 1.5.1 StandaloneDatabaseProvider takes only a Context, so the song
+    // cache shares the default "exoplayer.db" index with the reels cache (different
+    // cache dirs and different URL keys, so the two never collide). clearAll() therefore
+    // deletes only this cache's directory and never the shared database file.
     private const val MAX_CACHE_BYTES = 200L * 1024L * 1024L
     private const val MAX_SINGLE_FILE_BYTES = 150L * 1024L * 1024L
     private const val USER_AGENT = "ConvoChat/7.0 (Android)"
@@ -65,11 +71,11 @@ object SongCache {
         val app = context.applicationContext
         val dir = File(app.cacheDir, CACHE_DIR_NAME)
         val built = runCatching {
-            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES), StandaloneDatabaseProvider(app, DATABASE_NAME))
+            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES), StandaloneDatabaseProvider(app))
         }.getOrNull() ?: runCatching {
             // A corrupt cache index must not disable caching forever: drop it and retry once.
             dir.deleteRecursively()
-            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES), StandaloneDatabaseProvider(app, DATABASE_NAME))
+            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES), StandaloneDatabaseProvider(app))
         }.getOrNull()
         cache = built
         return built
@@ -94,7 +100,9 @@ object SongCache {
     fun isCached(context: Context, url: String): Boolean {
         if (!url.startsWith("http")) return false
         val simpleCache = getCache(context) ?: return false
-        val length = runCatching { simpleCache.getContentLength(url) }.getOrNull() ?: return false
+        val length = runCatching {
+            simpleCache.getContentMetadata(url).get(ContentMetadata.KEY_CONTENT_LENGTH, C.LENGTH_UNSET)
+        }.getOrNull() ?: return false
         if (length <= 0) return false
         val cached = runCatching { simpleCache.getCachedSpans(url).sumOf { it.length } }.getOrNull() ?: return false
         return cached >= length
@@ -137,8 +145,11 @@ object SongCache {
     }
 
     /** Forget one track (its bytes are freed for other songs). */
-    fun evict(context: Context, url: String): Boolean =
-        runCatching { getCache(context)?.removeResource(url) ?: false }.getOrDefault(false)
+    fun evict(context: Context, url: String): Boolean {
+        val c = getCache(context) ?: return false
+        // removeResource returns Unit in Media3 1.5.1: true means "no error", not "was present".
+        return runCatching { c.removeResource(url); true }.getOrDefault(false)
+    }
 
     /** Drop every cached song and the cache index. Playback rebuilds the cache lazily. */
     @Synchronized
@@ -147,8 +158,9 @@ object SongCache {
         cache = null
         factory = null
         val app = context.applicationContext
+        // Only this cache's directory: the index database is shared with the reels
+        // cache (same default StandaloneDatabaseProvider), so it must NOT be deleted.
         runCatching { File(app.cacheDir, CACHE_DIR_NAME).deleteRecursively() }
-        runCatching { app.deleteDatabase(DATABASE_NAME) }
     }
 
     private fun markDownloading(url: String, on: Boolean) {
@@ -157,7 +169,9 @@ object SongCache {
 
     /** Length the cache already knows (e.g. after a full play), else a cheap HEAD probe. */
     private fun knownLength(context: Context, url: String): Long? {
-        val cached = runCatching { getCache(context)?.getContentLength(url) }.getOrNull()
+        val cached = runCatching {
+            getCache(context)?.getContentMetadata(url)?.get(ContentMetadata.KEY_CONTENT_LENGTH, C.LENGTH_UNSET)
+        }.getOrNull()
         if (cached != null && cached > 0) return cached
         return probeLength(url)
     }
