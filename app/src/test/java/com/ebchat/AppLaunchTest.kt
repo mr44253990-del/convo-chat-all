@@ -36,10 +36,10 @@ class AppLaunchTest {
     }
 
     @Test
-    fun `room cache database opens at version 16`() {
+    fun `room cache database opens at version 17`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = AppDatabase.getDatabase(context)
-        assertEquals(16, db.openHelper.readableDatabase.version)
+        assertEquals(17, db.openHelper.readableDatabase.version)
     }
 
     @Test
