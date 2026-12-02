@@ -12,7 +12,7 @@
 
 // Bump WORKER_API_VERSION whenever routes change; the Android app compares it with
 // the version it expects and tells the admin to redeploy when the Worker is older.
-const WORKER_API_VERSION = 55;
+const WORKER_API_VERSION = 56;
 // Human-readable Worker release tag, reported by the health endpoint and shown in
 // Admin → Server health so the admin can see exactly which build is live.
 const WORKER_RELEASE = "5.0.0";
@@ -30,7 +30,7 @@ function pushExtras(payload) {
   }
   return out;
 }
-const WORKER_ROUTES = ["push", "sessions", "mfa", "admin", "clouddb", "ai", "ai-search", "media", "presence", "link-preview", "turn", "sfu", "auto-reply", "gmail-oauth", "public-auth-config"];
+const WORKER_ROUTES = ["push", "sessions", "mfa", "admin", "clouddb", "ai", "ai-search", "media", "presence", "link-preview", "turn", "sfu", "auto-reply", "gmail-oauth", "public-auth-config", "reels"];
 
 export default {
   async scheduled(controller, env, ctx) {
@@ -204,6 +204,176 @@ export default {
       } catch (_) {
         return jsonResponse({ url: target.toString(), title: target.hostname, description: "Open link", image: "" }, 200, 60);
       }
+    }
+
+    // ---- Online reels feed (v7.2): GET /reels/feed?q=&limit=&page=&provider= ----
+    // Free stock-video providers in priority order. The first provider that
+    // returns at least one video wins; a failed reply (429/5xx or any other
+    // error) or an empty result falls through to the next provider. API keys
+    // live only in Worker secrets (PEXELS_API_KEY, PIXABAY_API_KEY,
+    // COVERR_API_KEY) and are never in code; a keyed provider with no key
+    // configured is skipped silently. Keyless providers (Internet Archive,
+    // Wikimedia Commons) always run. Every video is normalized to the same
+    // shape and always carries sourceUrl, the provider page URL the app
+    // shares for attribution. `provider=a,b` limits the chain to those
+    // providers (per-provider toggle). Responses are cached at the edge for
+    // 24 hours (caches.default); the cache key is the full request URL, so
+    // different queries/pages/limits cache separately. No auth required:
+    // this is public stock footage, like /link-preview above.
+    if (request.method === "GET" && path === "/reels/feed") {
+      const query = String(url.searchParams.get("q") || "").trim().slice(0, 100);
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 20) || 20, 1), 50);
+      const page = Math.max(Number(url.searchParams.get("page") || 1) || 1, 1);
+      const onlyProviders = String(url.searchParams.get("provider") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      const cacheKey = new Request(url.toString(), { method: "GET" });
+      const cached = await caches.default.match(cacheKey).catch(() => null);
+      if (cached) return cached;
+
+      const fetchJson = async (target, init) => {
+        const res = await fetch(target, { ...init, signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      };
+      const reel = (o) => ({
+        id: String(o.id || ""), provider: o.provider, providerName: o.providerName,
+        title: String(o.title || ""), videoUrl: String(o.videoUrl || ""),
+        thumbnailUrl: String(o.thumbnailUrl || ""), sourceUrl: String(o.sourceUrl || ""),
+        author: String(o.author || ""), authorUrl: String(o.authorUrl || ""),
+        duration: Number(o.duration || 0), width: Number(o.width || 0), height: Number(o.height || 0),
+        tags: Array.isArray(o.tags) ? o.tags.filter(t => typeof t === "string") : [],
+        license: String(o.license || ""), mimeType: String(o.mimeType || "video/mp4")
+      });
+      const stripHtml = (s) => String(s || "").replace(/<[^>]*>/g, "").trim();
+
+      const PROVIDERS = [
+        { id: "pexels", name: "Pexels", keyEnv: "PEXELS_API_KEY", run: async () => {
+          if (!env.PEXELS_API_KEY) return [];
+          const params = new URLSearchParams({ query: query || "nature", per_page: String(limit), page: String(page), orientation: "portrait", size: "medium" });
+          const data = await fetchJson(`https://api.pexels.com/videos/search?${params}`, { headers: { Authorization: env.PEXELS_API_KEY } });
+          return (data.videos || []).map(v => {
+            const files = (v.video_files || []).filter(f => String(f.file_type || "").startsWith("video/mp4") && f.link);
+            const best = files.sort((a, b) => Math.abs((a.width || 0) - 1080) - Math.abs((b.width || 0) - 1080))[0];
+            if (!best) return null;
+            return reel({ id: `pexels:${v.id}`, provider: "pexels", providerName: "Pexels", title: "",
+              videoUrl: best.link, thumbnailUrl: v.image || "", sourceUrl: v.url || "https://www.pexels.com",
+              author: v.user?.name || "", authorUrl: v.user?.url || "", duration: v.duration || 0,
+              width: v.width || 0, height: v.height || 0, tags: [], license: "Pexels License" });
+          }).filter(Boolean);
+        } },
+        { id: "pixabay", name: "Pixabay", keyEnv: "PIXABAY_API_KEY", run: async () => {
+          if (!env.PIXABAY_API_KEY) return [];
+          // Pixabay rejects per_page below 3, so clamp the request, then trim.
+          const params = new URLSearchParams({ key: env.PIXABAY_API_KEY, q: query || "nature", per_page: String(Math.max(limit, 3)), page: String(page), video_type: "film", safesearch: "true" });
+          const data = await fetchJson(`https://pixabay.com/api/videos/?${params}`, { headers: { "User-Agent": "ConvoChatReelsFeed/1.0" } });
+          return (data.hits || []).map(h => {
+            const tier = h.videos?.medium || h.videos?.small || h.videos?.large;
+            if (!tier?.url) return null;
+            return reel({ id: `pixabay:${h.id}`, provider: "pixabay", providerName: "Pixabay", title: "",
+              videoUrl: tier.url, thumbnailUrl: "", sourceUrl: h.pageURL || "https://pixabay.com",
+              author: h.user || "", authorUrl: "", duration: h.duration || 0,
+              width: tier.width || 0, height: tier.height || 0,
+              tags: String(h.tags || "").split(",").map(t => t.trim()).filter(Boolean), license: "Pixabay Content License" });
+          }).filter(Boolean);
+        } },
+        { id: "coverr", name: "Coverr", keyEnv: "COVERR_API_KEY", run: async () => {
+          if (!env.COVERR_API_KEY) return [];
+          // NOTE: /videos?query=... is the real search endpoint; the /videos/search
+          // path in Coverr's OpenAPI schema does not exist. urls=true returns the
+          // direct mp4 links in each hit.
+          const params = new URLSearchParams({ query: query || "nature", urls: "true", sort: "popular", page: String(page), per_page: String(limit) });
+          const data = await fetchJson(`https://api.coverr.co/videos?${params}`, { headers: { "x-api-key": env.COVERR_API_KEY } });
+          return (data.hits || []).map(h => {
+            const videoUrl = h.urls?.mp4_preview || h.urls?.mp4 || "";
+            if (!videoUrl) return null;
+            return reel({ id: `coverr:${h.id}`, provider: "coverr", providerName: "Coverr", title: h.title || "",
+              videoUrl, thumbnailUrl: h.poster || h.thumbnail || "", sourceUrl: h.url || "https://coverr.co",
+              author: h.author || h.user || "", authorUrl: "", duration: h.duration || 0,
+              width: h.width || 0, height: h.height || 0,
+              tags: Array.isArray(h.tags) ? h.tags : [], license: "Coverr License (attribution required on free tier)" });
+          }).filter(Boolean);
+        } },
+        { id: "archive", name: "Internet Archive", keyEnv: null, run: async () => {
+          // Advanced Search returns only item metadata — no file URLs. Each
+          // item's files are resolved with one /metadata/<id> call (in
+          // parallel, capped at 10 items); the smallest mp4 wins so reels
+          // stay light on mobile data. No key needed.
+          const clean = query.replace(/[\"()[\]{}^~*?:\\/+-]/g, " ").replace(/\s+/g, " ").trim();
+          const q = clean ? `(${clean}) AND mediatype:(movies)` : "mediatype:(movies) AND collection:(prelinger)";
+          const params = new URLSearchParams({ q, "sort[]": "downloads desc", rows: String(Math.min(limit, 10)), page: String(page), output: "json" });
+          params.append("fl[]", "identifier"); params.append("fl[]", "title"); params.append("fl[]", "description"); params.append("fl[]", "licenseurl");
+          const search = await fetchJson(`https://archive.org/advancedsearch.php?${params}`);
+          const docs = (search.response?.docs || []).slice(0, Math.min(limit, 10));
+          const items = await Promise.all(docs.map(async (d) => {
+            try {
+              const id = String(d.identifier || "");
+              if (!id) return null;
+              const meta = await fetchJson(`https://archive.org/metadata/${encodeURIComponent(id)}`);
+              const mp4s = (meta.files || []).filter(f => /\.mp4$/i.test(String(f.name || "")));
+              if (!mp4s.length) return null;
+              const file = mp4s.find(f => /512kb/i.test(String(f.name || "")))
+                || mp4s.slice().sort((a, b) => Number(a.size || 0) - Number(b.size || 0))[0];
+              const filePath = String(file.name).split("/").map(encodeURIComponent).join("/");
+              return reel({ id: `archive:${id}`, provider: "archive", providerName: "Internet Archive",
+                title: String(d.title || id), videoUrl: `https://archive.org/download/${encodeURIComponent(id)}/${filePath}`,
+                thumbnailUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+                sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+                author: "", authorUrl: "", duration: 0, width: 0, height: 0, tags: [],
+                license: String(d.licenseurl || "See item page for rights") });
+            } catch (_) { return null; }
+          }));
+          return items.filter(Boolean);
+        } },
+        { id: "wikimedia", name: "Wikimedia Commons", keyEnv: null, run: async () => {
+          // MediaWiki Action API: search the File namespace for videos, then
+          // read videoinfo (derivatives + thumbnail + licence). Commons
+          // serves WebM (VP9), not MP4 — pick the largest derivative at or
+          // below 720p so playback stays light; ExoPlayer plays VP9/WebM.
+          // No key needed. A descriptive User-Agent is required by Wikimedia.
+          const params = new URLSearchParams({ action: "query", format: "json", generator: "search",
+            gsrsearch: `filetype:video ${query || "nature"}`, gsrnamespace: "6", gsrlimit: String(limit),
+            prop: "videoinfo", viprop: "url|size|mime|extmetadata|derivatives", viurlwidth: "640", origin: "*" });
+          const data = await fetchJson(`https://commons.wikimedia.org/w/api.php?${params}`, { headers: { "User-Agent": "ConvoChatReelsFeed/1.0 (Cloudflare Worker; reels feed)" } });
+          const pages = Object.values(data.query?.pages || {});
+          return pages.map(p => {
+            const vi = p.videoinfo?.[0];
+            if (!vi) return null;
+            const derivatives = (vi.derivatives || []).filter(d => String(d.type || "").startsWith("video/") && d.src);
+            const best = derivatives.filter(d => (d.height || 0) <= 720).sort((a, b) => (b.height || 0) - (a.height || 0))[0]
+              || derivatives.slice().sort((a, b) => (a.height || 0) - (b.height || 0))[0];
+            const videoUrl = best?.src || vi.url || "";
+            if (!videoUrl) return null;
+            const title = String(p.title || "").replace(/^File:/, "").replace(/\.[a-z0-9]+$/i, "").replace(/_/g, " ");
+            return reel({ id: `wikimedia:${p.pageid}`, provider: "wikimedia", providerName: "Wikimedia Commons",
+              title, videoUrl, thumbnailUrl: vi.thumburl || "",
+              sourceUrl: vi.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(String(p.title || ""))}`,
+              author: stripHtml(vi.extmetadata?.Artist?.value), authorUrl: "",
+              duration: vi.duration || 0, width: best?.width || vi.width || 0, height: best?.height || vi.height || 0,
+              tags: [], license: stripHtml(vi.extmetadata?.LicenseShortName?.value), mimeType: best?.type || vi.mime || "video/webm" });
+          }).filter(Boolean);
+        } }
+      ];
+
+      const tried = [];
+      let chosen = null;
+      for (const provider of PROVIDERS) {
+        if (onlyProviders.length && !onlyProviders.includes(provider.id)) continue;
+        if (provider.keyEnv && !env[provider.keyEnv]) { tried.push(`${provider.id}: skipped (no key)`); continue; }
+        try {
+          const videos = await provider.run();
+          if (videos.length) { tried.push(provider.id); chosen = { provider: provider.id, providerName: provider.name, videos: videos.slice(0, limit) }; break; }
+          tried.push(`${provider.id}: empty`);
+        } catch (error) {
+          tried.push(`${provider.id}: error (${String(error?.message || error).slice(0, 80)})`);
+        }
+      }
+      if (!chosen) return jsonResponse({ success: false, error: "All reels providers failed", tried, query }, 502);
+      const body = { success: true, provider: chosen.provider, providerName: chosen.providerName,
+        query, page, limit, count: chosen.videos.length, videos: chosen.videos, tried,
+        apiVersion: WORKER_API_VERSION, cachedAt: Date.now() };
+      const response = new Response(JSON.stringify(body), { status: 200,
+        headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400" } });
+      ctx.waitUntil(caches.default.put(cacheKey, response.clone()).catch(() => null));
+      return response;
     }
 
     // Presence is an authenticated, short-lived Firestore lease. The Android client

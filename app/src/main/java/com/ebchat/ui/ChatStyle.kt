@@ -43,6 +43,31 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * v7.2 black + pink premium liquid-glass accents for the message skin.
+ *
+ * These extend the Convo Glass tokens ([ConvoGlassTokens] in ConvoGlass.kt) —
+ * they are the pink side of the same system, not a second theme. Use them for
+ * the default (no theme chosen) chat accent, sent-bubble fills and pink rims;
+ * a user-picked chat theme's own accent always wins over these.
+ */
+object ConvoPinkGlass {
+    /** Signature hot pink — primary accent, send button, active states. */
+    val Pink: Color = Color(0xFFFF3D9A)
+    /** Deeper hot pink for gradient stops and pressed states. */
+    val HotPink: Color = Color(0xFFFF2E88)
+    /** Soft rose for highlights and light-theme tints. */
+    val Rose: Color = Color(0xFFFF6FAE)
+    /** Deep magenta-pink, the dark end of the sent-bubble gradient. */
+    val DeepPink: Color = Color(0xFFD63384)
+    /** Violet-pink, the cool end of the sent-bubble gradient. */
+    val VioletPink: Color = Color(0xFFB04DFF)
+    /** Near-black ink used behind pink glass on the chat backdrop. */
+    val Ink: Color = Color(0xFF05030A)
+    /** Sent-bubble gradient stops (hot pink → deep pink → violet-pink). */
+    val SentGradient: List<Color> = listOf(HotPink, DeepPink, VioletPink)
+}
+
 /** Device-local look of chat bubbles. Every value is clamped by [sanitized]. */
 @Immutable
 data class ChatAppearance(
@@ -138,13 +163,15 @@ fun rememberBubblePalette(isSent: Boolean, spec: ChatThemeSpec?, bubbleAccent: C
         }
         // v5 bubble palette: outgoing bubbles read as one confident gradient in either theme,
         // incoming bubbles stay calm and translucent so long conversations remain readable.
+        // v7.2 black + pink skin: the default outgoing bubble is hot pink → violet-pink
+        // (a user-picked theme accent or bubbleAccent still wins via [bubbleAccent]).
         var fill = when {
             spec?.isScene == true -> (if (isSent) spec.outgoingFill else spec.incomingFill) ?: accent.copy(alpha = .6f)
             isSent -> bubbleAccent?.copy(alpha = .96f) ?: if (isDark) {
-                // Deep violet → periwinkle gradient in dark mode (high contrast, still premium).
-                lerpColor(Color(0xFF6F5BFF), Color(0xFF9B6BFF), .55f).copy(alpha = .96f)
+                // Hot pink → violet-pink gradient in dark mode (high contrast, still premium).
+                lerpColor(ConvoPinkGlass.HotPink, ConvoPinkGlass.VioletPink, .45f).copy(alpha = .96f)
             } else {
-                lerpColor(scheme.primary, Color(0xFF8B5CF6), .45f).copy(alpha = .94f)
+                lerpColor(scheme.primary, ConvoPinkGlass.Pink, .45f).copy(alpha = .94f)
             }
             else -> if (isDark) Color.White.copy(alpha = .075f) else scheme.surfaceVariant.copy(alpha = .92f)
         }

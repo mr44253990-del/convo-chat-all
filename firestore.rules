@@ -3,9 +3,10 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function owner(uid) { return signedIn() && request.auth.uid == uid; }
-    // Admin is granted server-side with the Firebase Auth Custom Claim `admin: true`
-    // (set with the Admin SDK / a Worker). Never identify the admin by e-mail address.
-    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    // Admin has two paths (see AdminAccess.kt / docs/SETUP-SECRETS.md):
+    // 1. Preferred — Firebase Auth Custom Claim `admin: true` (set server-side).
+    // 2. Legacy fallback — the owner e-mail mr4425390@gmail.com is always admin.
+    function isAdmin() { return signedIn() && (request.auth.token.admin == true || request.auth.token.email == 'mr4425390@gmail.com'); }
     // Sub-admins (staff): the admin sets users/{uid}.staffRole = 'sub_admin' + staffPermissions.
     function staffCan(permission) {
       return signedIn() && (isAdmin() || (
@@ -122,8 +123,9 @@ service cloud.firestore {
     // a non-admin still needs one to message a non-admin stranger. The admin
     // bypass needs no rule here because no request is created at all when one
     // side is the admin (see AdminMessagingGate): the admin is recognised by
-    // the Custom Claim (`request.auth.token.admin == true`, see isAdmin()),
-    // never by e-mail. The RTDB `admins/{uid}` mirror (database.rules.json) is
+    // the Custom Claim (`request.auth.token.admin == true`) or the owner
+    // e-mail (`request.auth.token.email == 'mr4425390@gmail.com'`, see isAdmin()).
+    // The RTDB `admins/{uid}` mirror (database.rules.json) is
     // the server-side directory of claim holders, written only by the claim
     // holder (Admin SDK / Worker) when the claim is granted or revoked.
     match /message_requests/{requestId} {

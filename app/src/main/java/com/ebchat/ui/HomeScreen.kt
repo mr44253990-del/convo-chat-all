@@ -4512,6 +4512,24 @@ fun StoriesHorizontalSection(
     var isUploadingStoryMedia by remember { mutableStateOf(false) }
     var showAddStoryDialog by remember { mutableStateOf(false) }
 
+    // v7.2 — story mute / archive / text story. All three are device-local UI
+    // on top of the existing story list: mute only hides rings on this phone
+    // (StoryMutePrefs), the archive only lists stories that still exist, and
+    // the text composer publishes through the existing uploadStory(). None of
+    // them touches the Phase B ring logic below.
+    val muteVersion by StoryMutePrefs.version.collectAsState()
+    val mutedIds = remember(stories, muteVersion) { StoryMutePrefs.mutedIds(context) }
+    val visibleGroups = remember(groupedStories, mutedIds) { groupedStories.filter { it.first().senderId !in mutedIds } }
+    val mutedGroups = remember(groupedStories, mutedIds) { groupedStories.filter { it.first().senderId in mutedIds } }
+    val myUidForStories = FirebaseAuthSafe.currentUserUid()
+    val ownStories = remember(stories, myUidForStories) {
+        stories.filter { it.senderId == myUidForStories }.sortedByDescending { it.timestamp }
+    }
+    var storyToMute by remember { mutableStateOf<Story?>(null) }
+    var showArchive by remember { mutableStateOf(false) }
+    var showTextStory by remember { mutableStateOf(false) }
+    val storyFlagshipConfig by viewModel.flagshipConfig.collectAsState()
+
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -4579,7 +4597,22 @@ fun StoriesHorizontalSection(
         AlertDialog(
             onDismissRequest = { showAddStoryDialog = false },
             title = { Text(tr("Add Story"), fontWeight = FontWeight.Bold) },
-            text = { Text("Choose what type of story you want to share:") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Choose what type of story you want to share:")
+                    // v7.2: text stories — write your own words instead of the
+                    // fixed "My Story" caption, with an optional song attached.
+                    OutlinedButton(
+                        onClick = { showAddStoryDialog = false; showTextStory = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(tr("Text Story"))
+                    }
+                }
+            },
             confirmButton = {
                 Button(onClick = {
                     showAddStoryDialog = false
@@ -4606,12 +4639,76 @@ fun StoriesHorizontalSection(
         )
     }
 
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        items(groupedStories, key = { it.first().senderId }) { group ->
+    // v7.2: long-press mute confirmation — hides this sender's stories from the
+    // strip on this device only. The sender is never told.
+    storyToMute?.let { target ->
+        AlertDialog(
+            onDismissRequest = { storyToMute = null },
+            title = { Text(tr("Hide stories?"), fontWeight = FontWeight.Bold) },
+            text = { Text("Stories from ${target.senderName} won't appear in your story strip. They won't be told, and you can show them again anytime from the Muted stories row below. This only hides them on this device.") },
+            confirmButton = {
+                Button(onClick = {
+                    StoryMutePrefs.setMuted(context, target.senderId, true)
+                    storyToMute = null
+                    Toast.makeText(context, "Stories hidden", Toast.LENGTH_SHORT).show()
+                }) { Text(tr("Hide")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { storyToMute = null }) { Text(tr("Cancel")) }
+            }
+        )
+    }
+
+    // v7.2: your story archive — own stories that still exist, with real viewer
+    // counts and real time left; highlighted stories stay saved after 12 hours.
+    if (showArchive) {
+        StoryArchiveDialog(
+            myStories = ownStories,
+            onStorySelected = { story -> showArchive = false; onStorySelected(story) },
+            onDismiss = { showArchive = false }
+        )
+    }
+
+    // v7.2: text story composer — publishes through the existing uploadStory().
+    if (showTextStory) {
+        TextStoryDialog(
+            config = storyFlagshipConfig,
+            onPublish = { text, audio ->
+                showTextStory = false
+                viewModel.uploadStory(text = text, imageUrl = "", videoUrl = "", audio = audio) {
+                    Toast.makeText(context, "Text story published", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showTextStory = false }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // v7.2: always-visible entry point to add a story. The Add Story
+            // dialog above was previously unreachable — nothing ever set
+            // showAddStoryDialog to true.
+            item(key = "add_story") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(82.dp).clickable { showAddStoryDialog = true }
+                ) {
+                    Box(
+                        modifier = Modifier.size(68.dp).clip(CircleShape)
+                            .border(3.dp, MaterialTheme.colorScheme.primary.copy(alpha = .55f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Add, "Add story", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(tr("Add story"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            items(visibleGroups, key = { it.first().senderId }) { group ->
             val story = group.first()
             val preview = group.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl ?: story.senderProfilePic
             // Phase B (§5): per-viewer ring state. Unseen = coloured gradient ring and
@@ -4627,12 +4724,21 @@ fun StoriesHorizontalSection(
             val owner = users.find { it.uid == story.senderId }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.width(82.dp).clickable {
-                    when (ringState) {
-                        StoryRingState.SEEN -> owner?.let(onProfileSelected) ?: onStorySelected(story)
-                        else -> onStorySelected(story)
+                modifier = Modifier.width(82.dp).combinedClickable(
+                    // Tap routing is the Phase B logic, unchanged: seen opens the
+                    // profile / message screen, everything else opens the viewer.
+                    onClick = {
+                        when (ringState) {
+                            StoryRingState.SEEN -> owner?.let(onProfileSelected) ?: onStorySelected(story)
+                            else -> onStorySelected(story)
+                        }
+                    },
+                    // v7.2: long-press someone else's story to hide it (device-local
+                    // mute). Own stories can never be muted.
+                    onLongClick = {
+                        if (ringState != StoryRingState.MINE) storyToMute = story
                     }
-                }
+                )
             ) {
                 Box(
                     modifier = Modifier.size(68.dp).clip(CircleShape)
@@ -4677,6 +4783,82 @@ fun StoriesHorizontalSection(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(if (ringState == StoryRingState.MINE) "Your story" else story.senderName.split(" ").firstOrNull() ?: story.senderName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            // v7.2: archive of your own stories. Only shown when you have at
+            // least one — highlighted stories stay listed there after 12 hours.
+            if (ownStories.isNotEmpty()) {
+                item(key = "story_archive") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(82.dp).clickable { showArchive = true }
+                    ) {
+                        Box(
+                            modifier = Modifier.size(68.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.History, "Your story archive", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(tr("Archive"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        // v7.2: muted stories — a collapsed greyed row under the strip.
+        // Tap a muted story to show it again; nothing is deleted or uploaded.
+        if (mutedGroups.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.VisibilityOff, "Muted stories", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(tr("Muted stories"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    tr("Only hidden on this device — tap a story to show it again"),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(mutedGroups, key = { it.first().senderId }) { group ->
+                    val mutedStory = group.first()
+                    val mutedPreview = group.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl ?: mutedStory.senderProfilePic
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(64.dp).clickable {
+                            StoryMutePrefs.setMuted(context, mutedStory.senderId, false)
+                            Toast.makeText(context, "Stories from ${mutedStory.senderName} will show again", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        AsyncImage(
+                            model = mutedPreview.ifBlank { null },
+                            contentDescription = mutedStory.senderName,
+                            error = painterResource(id = R.drawable.img_app_logo),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(52.dp).clip(CircleShape)
+                                .border(2.dp, Color.Gray.copy(alpha = .5f), CircleShape)
+                                .graphicsLayer { alpha = .55f }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            mutedStory.senderName.split(" ").firstOrNull() ?: mutedStory.senderName,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     }

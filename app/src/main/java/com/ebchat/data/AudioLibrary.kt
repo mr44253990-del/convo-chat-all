@@ -1,7 +1,14 @@
 package com.ebchat.data
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -22,7 +29,7 @@ data class AudioTrack(
     val artist: String = "",
     val url: String = "",
     val artwork: String = "",
-    /** "audius" | "itunes" | "radio" | "deezer" | "openverse" | "jamendo" | "freesound" | "fma" */
+    /** "audius" | "itunes" | "radio" | "deezer" | "openverse" | "jamendo" | "freesound" | "fma" | "ccmixter" | "wikimedia" | "archive" */
     val source: String = "",
     val durationSec: Int = 0
 )
@@ -50,6 +57,10 @@ data class ProviderResult(
  *  - Free Music Archive (FMA) — free / Creative Commons tracks, reached through the
  *    public archive.org mirror of the FMA collection (no key). FMA's own API needs a
  *    key, so the library never calls it directly.
+ *  - ccMixter — Creative Commons remixes and originals (Query API 2.0, no key)
+ *  - Wikimedia Commons — freely licensed music, speech and field recordings (no key)
+ *  - Internet Archive audio — full recordings, live music, podcasts, old radio
+ *    (archive.org advanced search, no key; same metadata lookup as FMA)
  *
  * Free key / client id, entered by the admin in config only (never hardcoded, never in git):
  *  - Jamendo   — full indie tracks; needs the free client id from devportal.jamendo.com
@@ -66,10 +77,10 @@ object AudioLibraryApi {
     private val radioHosts = listOf("https://de1.api.radio-browser.info", "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info")
 
     /** All provider ids the library knows about. */
-    val allSources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma", "jamendo", "freesound")
+    val allSources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma", "ccmixter", "wikimedia", "archive", "jamendo", "freesound")
 
     /** Providers that work with no key at all. */
-    val noKeySources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma")
+    val noKeySources: List<String> = listOf("audius", "itunes", "deezer", "radio", "openverse", "fma", "ccmixter", "wikimedia", "archive")
 
     /** Providers that need a free key / client id from the admin config before they answer. */
     val keyedSources: List<String> = listOf("jamendo", "freesound")
@@ -77,6 +88,7 @@ object AudioLibraryApi {
     fun providerLabel(source: String): String = when (source) {
         "audius" -> "Audius"; "itunes" -> "iTunes"; "deezer" -> "Deezer"; "radio" -> "Radio Browser"
         "openverse" -> "Openverse"; "fma" -> "Free Music Archive"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"
+        "ccmixter" -> "ccMixter"; "wikimedia" -> "Wikimedia Commons"; "archive" -> "Internet Archive"
         else -> source.replaceFirstChar { it.uppercase() }
     }
 
@@ -124,6 +136,9 @@ object AudioLibraryApi {
             "fma" -> fma(query.trim())
             "jamendo" -> jamendo(query.trim(), config)
             "freesound" -> freesound(query.trim(), config)
+            "ccmixter" -> ccmixter(query.trim())
+            "wikimedia" -> wikimedia(query.trim())
+            "archive" -> archive(query.trim())
             else -> emptyList()
         }
     }
@@ -197,15 +212,26 @@ object AudioLibraryApi {
 
     /**
      * Free Music Archive, no key: the FMA collection mirrored on archive.org.
-     * Step 1 — archive.org advanced search over collection:freemusicarchive (title/creator).
+     * FMA's own API needs a key, so the library never calls it directly.
+     */
+    private suspend fun fma(query: String): List<AudioTrack> =
+        archiveTracks(query, "collection:(freemusicarchive)", "fma")
+
+    /** Internet Archive audio: full recordings, live music, podcasts, old radio. No key. */
+    private suspend fun archive(query: String): List<AudioTrack> =
+        archiveTracks(query, "mediatype:(audio)", "archive")
+
+    /**
+     * Shared archive.org lookup used by [fma] and [archive].
+     * Step 1 — advanced search over [clause] (title/creator).
      * Step 2 — metadata for the first few identifiers, in parallel, to find a playable
      * MP3 file (stream URL: https://archive.org/download/<id>/<file>). Returns empty
      * when archive.org is unreachable or no MP3 is listed — never throws.
      */
-    private suspend fun fma(query: String): List<AudioTrack> = withContext(Dispatchers.IO) {
+    private suspend fun archiveTracks(query: String, clause: String, source: String): List<AudioTrack> = withContext(Dispatchers.IO) {
         val q = query.ifBlank { "music" }
         val searchUrl = "https://archive.org/advancedsearch.php?q=" +
-            enc("collection:(freemusicarchive) AND (title:($q) OR creator:($q))") +
+            enc("$clause AND (title:($q) OR creator:($q))") +
             "&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&page=1&output=json"
         val docs = get(searchUrl)?.let { runCatching { JSONObject(it).optJSONObject("response")?.optJSONArray("docs") }.getOrNull() }
             ?: return@withContext emptyList()
@@ -230,14 +256,91 @@ object AudioLibraryApi {
                     val file = mp3 ?: return@async null
                     val title = metadata?.optString("title").orEmpty().ifBlank { id }
                     AudioTrack(
-                        id = "fma_$id", title = title, artist = metadata?.optString("creator").orEmpty(),
+                        id = source + "_" + id, title = title, artist = metadata?.optString("creator").orEmpty(),
                         url = "https://archive.org/download/${enc(id)}/${enc(file)}",
-                        artwork = "", source = "fma", durationSec = 0 // archive.org metadata has no single duration field here
+                        artwork = "", source = source, durationSec = 0 // archive.org metadata has no single duration field here
                     )
                 }
             }.mapNotNull { runCatching { it.await() }.getOrNull() }
                 .filter { it.url.startsWith("https://") && it.title.isNotBlank() }
         }
+    }
+
+    /**
+     * ccMixter: Creative Commons remixes and originals (Query API 2.0, no key).
+     * Verified live: GET https://ccmixter.org/api/query?f=json&limit=30&search=<q>
+     * returns a JSON array; each upload has upload_name, user_name / user_real_name and
+     * a files[] array whose audio/mpeg entry carries download_url and a "ps" duration
+     * ("4:35"). Blank query returns the top-ranked uploads instead of searching.
+     */
+    private fun ccmixter(query: String): List<AudioTrack> {
+        val url = if (query.isBlank()) "https://ccmixter.org/api/query?f=json&limit=30&sort=rank"
+        else "https://ccmixter.org/api/query?f=json&limit=30&search=${enc(query)}"
+        val array = get(url)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val t = array.optJSONObject(i) ?: return@mapNotNull null
+            val files = t.optJSONArray("files") ?: return@mapNotNull null
+            var stream: String? = null
+            var seconds = 0
+            for (j in 0 until files.length()) {
+                val f = files.optJSONObject(j) ?: continue
+                val info = f.optJSONObject("file_format_info") ?: continue
+                if (info.optString("mime_type") == "audio/mpeg") {
+                    stream = f.optString("download_url")
+                    seconds = parseMmSs(info.optString("ps"))
+                    break
+                }
+            }
+            val mp3 = stream?.takeIf { it.startsWith("https://") } ?: return@mapNotNull null
+            val title = t.optString("upload_name").ifBlank { return@mapNotNull null }
+            AudioTrack(
+                id = "ccmixter_" + t.optLong("upload_id"), title = title,
+                artist = t.optString("user_real_name").ifBlank { t.optString("user_name") },
+                url = mp3, artwork = "", source = "ccmixter", durationSec = seconds
+            )
+        }
+    }
+
+    /** "4:35" (or "1:02:03") -> seconds; 0 when the value is missing or malformed. */
+    private fun parseMmSs(value: String): Int {
+        val parts = value.trim().split(":").mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
+
+    /**
+     * Wikimedia Commons: freely licensed music, speech and field recordings. No key.
+     * Verified live: the MediaWiki API with generator=search over the File namespace
+     * (gsrsearch=filetype:audio <q>, gsrnamespace=6) returns query.pages keyed by
+     * pageid; imageinfo[0] carries the direct upload.wikimedia.org url, the mime type
+     * (audio/*, or application/ogg for Ogg Vorbis/Opus) and a duration in seconds.
+     */
+    private fun wikimedia(query: String): List<AudioTrack> {
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search" +
+            "&gsrsearch=${enc("filetype:audio ${query.ifBlank { "music" }}")}&gsrnamespace=6&gsrlimit=20" +
+            "&prop=imageinfo&iiprop=url%7Cmime%7Csize"
+        val pages = get(url)?.let { runCatching { JSONObject(it).optJSONObject("query")?.optJSONObject("pages") }.getOrNull() } ?: return emptyList()
+        val out = ArrayList<AudioTrack>()
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val page = pages.optJSONObject(keys.next()) ?: continue
+            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mime = info.optString("mime")
+            if (!(mime.startsWith("audio/") || mime == "application/ogg")) continue
+            val stream = info.optString("url")
+            if (!stream.startsWith("https://")) continue
+            val rawTitle = page.optString("title").removePrefix("File:")
+            val title = rawTitle.substringBeforeLast(".", rawTitle).trim()
+            if (title.isBlank()) continue
+            out += AudioTrack(
+                id = "wikimedia_" + page.optLong("pageid"), title = title, artist = "Wikimedia Commons",
+                url = stream, artwork = "", source = "wikimedia", durationSec = info.optDouble("duration", 0.0).toInt()
+            )
+        }
+        return out
     }
 
     /** Freesound: sound effects, loops and music clips. Needs the free API key the admin enters. */
@@ -327,15 +430,28 @@ object AudioLibraryApi {
         buildMap {
             put("Audius", audius("love", config).size); put("iTunes", itunes("love", config).size); put("Radio Browser", radio("bbc").size)
             put("Deezer", deezer("love").size); put("Openverse", openverse("piano").size); put("Free Music Archive", fma("piano").size)
+            put("ccMixter", ccmixter("piano").size); put("Wikimedia Commons", wikimedia("piano").size); put("Internet Archive", archive("piano").size)
             if (config.audioJamendoClientId.isNotBlank()) put("Jamendo", jamendo("love", config).size)
             if (config.audioFreesoundKey.isNotBlank()) put("Freesound", freesound("piano", config).size)
         }
     }
 }
 
-/** One shared streaming player so only a single preview / post track / story song plays at a time. */
+/**
+ * One shared streaming player so only a single preview / post track / story song plays at a time.
+ *
+ * Playback runs through ExoPlayer backed by [SongCache] whenever an application context has
+ * been attached (the audio UI calls [attach] as soon as it composes), so a track that has
+ * been played or saved before plays from the on-device cache — including offline — instead
+ * of streaming again, and every play also kicks off a background full-track download.
+ * Until any audio UI has attached, playback falls back to the plain MediaPlayer stream,
+ * exactly like before this change.
+ */
+@UnstableApi
 object AudioStreamPlayer {
     private var player: MediaPlayer? = null
+    private var exo: ExoPlayer? = null
+    private var appContext: Context? = null
     private val _playingUrl = MutableStateFlow("")
     /** Address of the stream that is playing or loading right now ("" = nothing). */
     val playingUrl: StateFlow<String> = _playingUrl
@@ -348,10 +464,51 @@ object AudioStreamPlayer {
 
     fun toggle(url: String) { if (_playingUrl.value == url) stop(byUser = true) else { stoppedByUser.remove(url); play(url) } }
 
+    /** Attach the application context (kept, never an Activity) so playback can use the
+     * cached ExoPlayer path. Safe to call repeatedly; only the first call sticks. */
+    fun attach(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    /** Shared ExoPlayer whose media source reads through the song cache, or null when no
+     * context was ever attached / the cache could not start (caller falls back to MediaPlayer). */
+    private fun ensureExo(): ExoPlayer? {
+        exo?.let { return it }
+        val app = appContext ?: return null
+        val factory = SongCache.cacheDataSourceFactory(app) ?: return null
+        return runCatching {
+            ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build().apply {
+                addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        when (playbackState) {
+                            Player.STATE_BUFFERING -> _loading.value = true
+                            Player.STATE_READY -> if (_playingUrl.value.isNotBlank()) _loading.value = false
+                            Player.STATE_ENDED -> stop()
+                        }
+                    }
+                    override fun onPlayerError(error: PlaybackException) { stop() }
+                })
+                exo = this
+            }
+        }.getOrNull()
+    }
+
     fun play(url: String) {
         stop()
         if (!url.startsWith("http")) return
         _playingUrl.value = url; _loading.value = true
+        ensureExo()?.let { exoPlayer ->
+            exoPlayer.setMediaItem(MediaItem.fromUri(url))
+            exoPlayer.prepare()
+            exoPlayer.play()
+            // Cache the whole track in the background while it plays, so the next
+            // listen — even offline — needs no download. SongCache refuses live
+            // radio (no finite length) after its HEAD probe, so streams are safe.
+            appContext?.let { SongCache.downloadAsync(it, url) }
+            return
+        }
+        // No context was ever attached (or the cache could not start): stream with
+        // the plain MediaPlayer, exactly like before the cache existed.
         runCatching {
             player = MediaPlayer().apply {
                 setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -367,6 +524,14 @@ object AudioStreamPlayer {
     fun stop(byUser: Boolean = false) {
         if (byUser && _playingUrl.value.isNotBlank()) stoppedByUser.add(_playingUrl.value)
         runCatching { player?.reset(); player?.release() }
-        player = null; _playingUrl.value = ""; _loading.value = false
+        player = null
+        exo?.let { runCatching { it.stop(); it.clearMediaItems() } }
+        _playingUrl.value = ""; _loading.value = false
+    }
+
+    /** Drop the shared ExoPlayer so the next play rebuilds it (used after the admin clears the song cache). */
+    fun releasePlayer() {
+        runCatching { exo?.release() }
+        exo = null
     }
 }

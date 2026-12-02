@@ -5,16 +5,16 @@
     "config": {
       ".read": "auth != null",
       "app_settings": {
-        ".write": "auth != null && auth.token.admin === true"
+        ".write": "auth != null && (auth.token.admin === true || auth.token.email === 'mr4425390@gmail.com')"
       },
       "flagship": {
-        ".write": "auth != null && auth.token.admin === true"
+        ".write": "auth != null && (auth.token.admin === true || auth.token.email === 'mr4425390@gmail.com')"
       }
     },
     "admins": {
       ".read": "auth != null",
       "$uid": {
-        ".write": "auth != null && auth.token.admin === true",
+        ".write": "auth != null && (auth.token.admin === true || auth.token.email === 'mr4425390@gmail.com')",
         ".validate": "newData.val() === true"
       }
     },

@@ -45,11 +45,14 @@ import com.ebchat.data.AudioLibraryApi
 import com.ebchat.data.AudioStreamPlayer
 import com.ebchat.data.AudioTrack
 import com.ebchat.data.FlagshipConfig
+import com.ebchat.data.SongCache
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun sourceLabel(source: String) = when (source) {
-    "all" -> "All"; "audius" -> "Audius"; "itunes" -> "iTunes"; "radio" -> "Radio"; "deezer" -> "Deezer"; "openverse" -> "Open music"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"; "fma" -> "Free Music Archive"; else -> "Audio"
+    "all" -> "All"; "audius" -> "Audius"; "itunes" -> "iTunes"; "radio" -> "Radio"; "deezer" -> "Deezer"; "openverse" -> "Open music"; "jamendo" -> "Jamendo"; "freesound" -> "Freesound"; "fma" -> "Free Music Archive"; "ccmixter" -> "ccMixter"; "wikimedia" -> "Wikimedia"; "archive" -> "Archive.org"; else -> "Audio"
 }
 private fun sourceColors(source: String) = when (source) {
     "audius" -> listOf(Color(0xFFCC0FE0), Color(0xFF7E1BCC))
@@ -60,6 +63,9 @@ private fun sourceColors(source: String) = when (source) {
     "jamendo" -> listOf(Color(0xFF19C37D), Color(0xFF0E8F5A))
     "freesound" -> listOf(Color(0xFF3AA0FF), Color(0xFF1463E6))
     "fma" -> listOf(Color(0xFFFFC53D), Color(0xFFB7791F))
+    "ccmixter" -> listOf(Color(0xFFF76707), Color(0xFFD9480F))
+    "wikimedia" -> listOf(Color(0xFF3399CC), Color(0xFF006699))
+    "archive" -> listOf(Color(0xFF8A6D3B), Color(0xFF5D4037))
     else -> listOf(Color(0xFF8B7BFF), Color(0xFF36D8E6))
 }
 
@@ -70,8 +76,12 @@ fun enabledAudioSources(config: FlagshipConfig): List<String> = if (!config.audi
     if (config.audioDeezerEnabled) add("deezer")
     if (config.audioRadioEnabled) add("radio")
     if (config.audioOpenverseEnabled) add("openverse")
-    // Free Music Archive needs no key and has no admin switch: it is on whenever the library is.
+    // Free Music Archive, ccMixter, Wikimedia Commons and Internet Archive audio need
+    // no key and have no admin switch: they are on whenever the library is.
     add("fma")
+    add("ccmixter")
+    add("wikimedia")
+    add("archive")
     if (config.audioJamendoEnabled && config.audioJamendoClientId.isNotBlank()) add("jamendo")
     if (config.audioFreesoundEnabled && config.audioFreesoundKey.isNotBlank()) add("freesound")
 }
@@ -141,6 +151,16 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
     }
     val playing by AudioStreamPlayer.playingUrl.collectAsState()
     val loading by AudioStreamPlayer.loading.collectAsState()
+    // Which of the visible tracks are already saved on the device (offline cache).
+    // Re-checked whenever the results, the playing track or an in-progress download changes.
+    var cachedUrls by remember { mutableStateOf(emptySet<String>()) }
+    val downloading by SongCache.downloadingUrls.collectAsState()
+    LaunchedEffect(Unit) { AudioStreamPlayer.attach(context) }
+    LaunchedEffect(results, playing, downloading) {
+        cachedUrls = withContext(Dispatchers.IO) {
+            results.map { it.url }.filter { SongCache.isCached(context, it) }.toSet()
+        }
+    }
     LaunchedEffect(source, submitted, retrySeq) {
         if (source.isBlank()) return@LaunchedEffect
         val mySeq = ++searchSeq
@@ -224,6 +244,9 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
                         "jamendo" -> "Full tracks from independent artists on Jamendo"
                         "freesound" -> "Sound effects, loops and clips from Freesound"
                         "fma" -> "Free tracks from the Free Music Archive (via archive.org)"
+                        "ccmixter" -> "Creative Commons remixes and originals from ccMixter"
+                        "wikimedia" -> "Freely licensed music and recordings from Wikimedia Commons"
+                        "archive" -> "Full recordings, live music and old radio from the Internet Archive"
                         else -> "Full tracks from independent artists on Audius"
                     },
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -296,9 +319,20 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
                                 Column(Modifier.weight(1f)) {
                                     Text(track.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        (if (source == "all") sourceLabel(track.source) + " · " else "") + track.artist.ifBlank { sourceLabel(track.source) } + if (track.durationSec > 0 && track.source in setOf("audius", "jamendo", "openverse")) "  ·  %d:%02d".format(track.durationSec / 60, track.durationSec % 60) else "",
+                                        (if (source == "all") sourceLabel(track.source) + " · " else "") + track.artist.ifBlank { sourceLabel(track.source) } + if (track.durationSec > 0 && track.source in setOf("audius", "jamendo", "openverse", "ccmixter", "wikimedia", "archive")) "  ·  %d:%02d".format(track.durationSec / 60, track.durationSec % 60) else "",
                                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
+                                    // Honest offline state: only shown when the whole file is
+                                    // really in the on-device cache (see SongCache.isCached).
+                                    if (track.url in cachedUrls) Text("Saved on device — plays offline", fontSize = 11.sp, color = Color(0xFF2E7D32), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                // One slot, three states: saved (green tick), saving (spinner),
+                                // or not saved yet (tap to save for offline). Live radio can
+                                // never be saved, so it gets no button at all.
+                                when {
+                                    track.url in cachedUrls -> Icon(Icons.Default.DownloadDone, "Saved on device", tint = Color(0xFF2E7D32), modifier = Modifier.size(22.dp))
+                                    track.url in downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    track.source != "radio" -> IconButton(onClick = { SongCache.downloadAsync(context, track.url) }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Download, "Save offline", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp)) }
                                 }
                                 IconButton(onClick = { AudioStreamPlayer.toggle(track.url) }) { Icon(if (isPlaying) Icons.Default.PauseCircle else Icons.Default.PlayCircle, if (isPlaying) "Stop" else "Preview", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp)) }
                                 Button(
@@ -317,9 +351,16 @@ fun AudioLibrarySheet(config: FlagshipConfig, onPick: (AudioTrack) -> Unit, onDi
 /** Compact player card for an attached track (composer preview, feed posts, story viewer). */
 @Composable
 fun AudioTrackChip(title: String, artist: String, artwork: String, url: String, source: String, modifier: Modifier = Modifier, light: Boolean = false, onRemove: (() -> Unit)? = null) {
+    val context = LocalContext.current
     val playing by AudioStreamPlayer.playingUrl.collectAsState()
     val loading by AudioStreamPlayer.loading.collectAsState()
     val isPlaying = playing == url
+    // Offline state for this track: true only when the whole file is in the cache.
+    var cached by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(Unit) { AudioStreamPlayer.attach(context) }
+    LaunchedEffect(url, playing) {
+        cached = withContext(Dispatchers.IO) { SongCache.isCached(context, url) }
+    }
     val spin by rememberInfiniteTransition(label = "chip_disc").animateFloat(0f, 360f, infiniteRepeatable(tween(5000, easing = LinearEasing)), label = "spin")
     val ink = if (light) Color.White else MaterialTheme.colorScheme.onSurface
     Row(
@@ -338,6 +379,7 @@ fun AudioTrackChip(title: String, artist: String, artwork: String, url: String, 
         Column(Modifier.weight(1f)) {
             Text(title.ifBlank { "Audio" }, color = ink, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOf(artist, sourceLabel(source)).filter { it.isNotBlank() }.joinToString("  ·  "), color = ink.copy(alpha = .7f), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (cached) Text("Saved on device", color = if (light) Color.White.copy(alpha = .85f) else Color(0xFF2E7D32), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (isPlaying) { if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else EqualizerBars(sourceColors(source).first(), true); Spacer(Modifier.width(8.dp)) }
         Icon(if (isPlaying) Icons.Default.PauseCircle else Icons.Default.PlayCircle, if (isPlaying) "Stop" else "Play", tint = if (light) Color.White else MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
@@ -436,6 +478,24 @@ fun AdminAudioLibraryPanel(viewModel: ChatViewModel) {
         }
         OutlinedButton(onClick = { showPreview = true }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Icon(Icons.Default.Headphones, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Preview the library") }
         if (testResult.isNotBlank()) Text(testResult, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(12.dp))
-        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. The Free Music Archive is included automatically whenever the library is on (no key, via archive.org). Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Offline song cache on THIS device: songs played or saved are kept on the phone
+        // (max 200 MB) and play without re-downloading, even offline.
+        var cacheSize by remember { mutableStateOf<Long?>(null) }
+        LaunchedEffect(Unit) { cacheSize = withContext(Dispatchers.IO) { SongCache.usedBytes(context) } }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Offline song cache", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Text(cacheSize?.let { "%.1f MB saved on this device".format(it / 1024f / 1024f) } ?: "Checking…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { SongCache.clearAll(context) }
+                    AudioStreamPlayer.releasePlayer()
+                    cacheSize = 0L
+                    Toast.makeText(context, "Song cache cleared", Toast.LENGTH_SHORT).show()
+                }
+            }, shape = CircleShape) { Text("Clear") }
+        }
+        Text("Jamendo and Freesound need a free key that you paste above and save; the other services need no key. The Free Music Archive, ccMixter, Wikimedia Commons and Internet Archive audio are included automatically whenever the library is on (no key). Keys are stored in the app configuration, which signed-in users can read — use only free, low-risk keys here. Tracks are streamed from the provider; only the track details are stored with a post or story. Songs played or saved are cached on the device (max 200 MB) and play offline until the cache is cleared.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

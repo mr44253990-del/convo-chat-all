@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -377,10 +378,12 @@ fun GroupCallScreenV7Host(
     Box(Modifier.fillMaxSize()) {
         when {
             !joinRequested -> {
+                // v7.2 black + pink skin: dark glass card with a pink rim.
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                        .border(1.dp, Color(0xFFFF3D9A).copy(alpha = .35f), RoundedCornerShape(24.dp)),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f))
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B14).copy(alpha = 0.92f))
                 ) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Group call ready", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -390,6 +393,7 @@ fun GroupCallScreenV7Host(
                                 permissionResult = null
                                 joinRequested = true
                             },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3D9A), contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             androidx.compose.material3.Icon(Icons.Default.Call, contentDescription = null)
@@ -459,6 +463,7 @@ fun GroupCallScreenV7Host(
                         shape = RoundedCornerShape(50),
                         color = Color.Black.copy(alpha = .55f),
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 168.dp)
+                            .border(1.dp, Color(0xFFFF3D9A).copy(alpha = .35f), RoundedCornerShape(50))
                     ) {
                         Text(
                             "Video paused — poor connection (tap Camera to restart video)",
@@ -485,13 +490,14 @@ fun GroupCallScreenV7Host(
                         }
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (state.handRaised) Color.White else Color.White.copy(alpha = .16f),
+                            // v7.2: a raised hand fills hot pink instead of white.
+                            color = if (state.handRaised) Color(0xFFFF3D9A) else Color.White.copy(alpha = .16f),
                             modifier = Modifier.clickable { GroupCallEngine.toggleHand() }
                         ) {
                             Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     if (state.handRaised) "Lower hand" else "Raise hand ✋",
-                                    color = if (state.handRaised) Color.Black else Color.White,
+                                    color = Color.White,
                                     style = MaterialTheme.typography.labelMedium
                                 )
                             }

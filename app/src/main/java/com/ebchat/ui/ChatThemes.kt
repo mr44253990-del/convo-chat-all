@@ -188,6 +188,14 @@ object ChatThemeCatalog {
         ChatThemeSpec("Liquid Aurora", listOf(Color(0xFF080A1C), Color(0xFF32256B), Color(0xFF00D9E8).copy(.42f), Color(0xFFFF3CA6).copy(.28f)), ThemeBrushStyle.Linear, texture = "glow", accent = Color(0xFF00C2D8), category = "Glass & texture"),
         ChatThemeSpec("Crystal Ocean", listOf(Color(0xFF00141F), Color(0xFF07506A), Color(0xFF4CE6FF).copy(.35f)), texture = "bubbles", accent = Color(0xFF2BC7E6), category = "Glass & texture"),
         ChatThemeSpec("Velvet Rose", listOf(Color(0xFF170711), Color(0xFF5A1945), Color(0xFFFF72BC).copy(.46f)), ThemeBrushStyle.Linear, accent = Color(0xFFFF5FAE), category = "Glass & texture"),
+        // v7.2 black + pink premium liquid-glass skin: near-black backdrop, hot-pink
+        // glass bubbles, frosted top bar and composer.
+        ChatThemeSpec(
+            "Midnight Rose", listOf(Color(0xFF05030A), Color(0xFF1A0A1E), Color(0xFFFF3D9A).copy(.32f)),
+            ThemeBrushStyle.Linear, accent = Color(0xFFFF3D9A), category = "Glass & texture",
+            incomingFill = Color(0xFF160A18).copy(alpha = .62f), outgoingFill = Color(0xFFE91E63).copy(alpha = .74f),
+            defaultBubbleStyle = "liquid", glassBars = true
+        ),
         ChatThemeSpec("Obsidian", listOf(Color(0xFF302060), Color(0xFF07070D), Color.Black), ThemeBrushStyle.Radial, accent = Color(0xFF5B45C7), category = "Glass & texture"),
         ChatThemeSpec("Frost", listOf(Color(0xFFF8F6FF), Color(0xFFDDEEFF), Color(0xFFEBDFFF)), ThemeBrushStyle.Linear, texture = "sparkle", accent = Color(0xFF5E8BFF), light = true, category = "Glass & texture"),
         ChatThemeSpec("Glassmorphism", listOf(Color(0xFF101827), Color(0xFF304E68), Color(0xFF7AC7C4).copy(alpha = .40f)), ThemeBrushStyle.Linear, texture = "glow", accent = Color(0xFF4FB6B2), category = "Glass & texture"),

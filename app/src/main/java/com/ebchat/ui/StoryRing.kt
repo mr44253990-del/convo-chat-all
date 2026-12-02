@@ -34,6 +34,28 @@ object StoryRing {
         if (myUid != null && senderId == myUid) return StoryRingState.MINE
         return if (myUid != null && myUid in viewers) StoryRingState.SEEN else StoryRingState.UNSEEN
     }
+
+    /**
+     * v7.2 — milliseconds until a story expires (0 once expired). Pure, so the
+     * archive and any countdown label stay honest: they are computed from the
+     * real [timestamp], never from a stored or guessed value.
+     */
+    fun remainingMs(timestamp: Long, nowMs: Long = System.currentTimeMillis()): Long =
+        (timestamp + STORY_LIFE_MS - nowMs).coerceAtLeast(0L)
+
+    /**
+     * v7.2 — honest expiry label for a story row: "Saved" for a highlighted
+     * story (Phase F: it never expires), "Expired" once past its life, otherwise
+     * the real time left ("11h 5m left" / "42m left").
+     */
+    fun remainingLabel(timestamp: Long, highlighted: Boolean, nowMs: Long = System.currentTimeMillis()): String {
+        if (highlighted) return "Saved"
+        val left = remainingMs(timestamp, nowMs)
+        if (left <= 0L) return "Expired"
+        val hours = left / 3_600_000L
+        val minutes = (left % 3_600_000L) / 60_000L
+        return if (hours > 0) "${hours}h ${minutes}m left" else "${minutes}m left"
+    }
 }
 
 object ZoomPan {

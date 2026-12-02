@@ -215,12 +215,14 @@ fun AuthScreen(
         }
     }
 
-    // Dynamic multi-color animated gradient that cycles beautifully
+    // Dynamic multi-color animated gradient that cycles beautifully.
+    // v7.2 black + pink skin: the whole cycle stays inside hot pink / rose /
+    // violet-pink, over a near-black liquid-glass base.
     val infiniteTransition = rememberInfiniteTransition(label = "gradient_colors")
-    
+
     val animatedColor1 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF673AB7), // Deep Violet
-        targetValue = if (reducedMotion) Color(0xFF673AB7) else Color(0xFFE91E63),  // Warm Magenta
+        initialValue = Color(0xFFFF2E88), // Hot Pink
+        targetValue = if (reducedMotion) Color(0xFFFF2E88) else Color(0xFFB04DFF),  // Violet-Pink
         animationSpec = infiniteRepeatable(
             animation = tween(4500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -228,8 +230,8 @@ fun AuthScreen(
         label = "color1"
     )
     val animatedColor2 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF00BCD4), // Neon Teal/Cyan
-        targetValue = if (reducedMotion) Color(0xFF00BCD4) else Color(0xFFFF9800),  // Sunset Gold/Orange
+        initialValue = Color(0xFFFF6FAE), // Soft Rose
+        targetValue = if (reducedMotion) Color(0xFFFF6FAE) else Color(0xFFD63384),  // Deep Pink
         animationSpec = infiniteRepeatable(
             animation = tween(5500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -237,8 +239,8 @@ fun AuthScreen(
         label = "color2"
     )
     val animatedColor3 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF3F51B5), // Indigo
-        targetValue = if (reducedMotion) Color(0xFF3F51B5) else Color(0xFF9C27B0),  // Deep Purple
+        initialValue = Color(0xFF9C1B5E), // Deep Magenta
+        targetValue = if (reducedMotion) Color(0xFF9C1B5E) else Color(0xFFFF3D9A),  // Signature Pink
         animationSpec = infiniteRepeatable(
             animation = tween(6500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -247,9 +249,9 @@ fun AuthScreen(
     )
 
     // Phase F (§8.1): reduced motion — static brand colours, no drifting gradient.
-    val color1 = if (reducedMotion) Color(0xFF673AB7) else animatedColor1
-    val color2 = if (reducedMotion) Color(0xFF00BCD4) else animatedColor2
-    val color3 = if (reducedMotion) Color(0xFF3F51B5) else animatedColor3
+    val color1 = if (reducedMotion) Color(0xFFFF2E88) else animatedColor1
+    val color2 = if (reducedMotion) Color(0xFFFF6FAE) else animatedColor2
+    val color3 = if (reducedMotion) Color(0xFF9C1B5E) else animatedColor3
 
     val loginPrefs = remember { context.getSharedPreferences("convo_login", android.content.Context.MODE_PRIVATE) }
     var milkLook by remember { mutableStateOf(loginPrefs.getBoolean("milk_look", false)) }
@@ -315,7 +317,20 @@ fun AuthScreen(
         // Calm aurora light-field background (no tilt / 3D).
         // v5.6: the dark look is "liquid glass" (flowing violet / blue glass on black); the light
         // "milk glass" look keeps its aurora.
-        if (lp.milk) { LoginAuroraBackground(true); LoginNovaLayer(true) } else LiquidGlassBackground()
+        // v7.2 black + pink skin: the dark liquid glass flows hot pink → violet-pink on black.
+        if (lp.milk) { LoginAuroraBackground(true); LoginNovaLayer(true) } else LiquidGlassBackground(violet = Color(0xFFFF3D9A), blue = Color(0xFFB04DFF))
+        // Soft pink glow orbs drifting behind the form (dark look only) — the
+        // liquid-glass depth layer. Static with reduced motion.
+        if (!lp.milk) {
+            Box(
+                Modifier.align(Alignment.TopEnd).offset(x = orbDrift.dp, y = 96.dp).size(230.dp)
+                    .background(Brush.radialGradient(listOf(Color(0xFFFF3D9A).copy(alpha = .30f), Color.Transparent)), CircleShape)
+            )
+            Box(
+                Modifier.align(Alignment.BottomStart).offset(x = (-orbDrift).dp, y = (-140).dp).size(260.dp)
+                    .background(Brush.radialGradient(listOf(Color(0xFFB04DFF).copy(alpha = .26f), Color.Transparent)), CircleShape)
+            )
+        }
         Column(
             modifier = Modifier
                 // Tablets / foldables: keep the form a comfortable width and centred.
@@ -338,7 +353,7 @@ fun AuthScreen(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Lock, null, tint = ConvoBrand.Cyan, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Default.Lock, null, tint = ConvoBrand.Pink, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(tr("Private & secure"), color = lp.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -354,7 +369,7 @@ fun AuthScreen(
                 LiquidLogoTile(size = 112.dp, orbit = true)
                 LiquidWordmark(fontSize = 36)
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.width(230.dp).height(2.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, LiquidViolet, LiquidCyan, Color.Transparent))))
+                Box(Modifier.width(230.dp).height(2.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, LiquidPink, LiquidViolet, Color.Transparent))))
             }
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -512,7 +527,7 @@ fun AuthScreen(
                         .fillMaxHeight()
                         .offset(x = pillOffset)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFF1F8CFF), Color(0xFF8C3DFF))))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFFFF2E88), Color(0xFFB04DFF))))
                 )
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(
@@ -543,7 +558,7 @@ fun AuthScreen(
                 ElevatedCard(
                     modifier = Modifier.fillMaxWidth().border(
                         1.2.dp,
-                        Brush.linearGradient(if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Cyan.copy(alpha = .7f), Color.White.copy(alpha = .12f), ConvoBrand.Pink.copy(alpha = .7f))),
+                        Brush.linearGradient(if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), LiquidViolet.copy(alpha = .7f))),
                         RoundedCornerShape(30.dp)
                     ),
                     shape = RoundedCornerShape(30.dp),
@@ -576,7 +591,7 @@ fun AuthScreen(
                     .border(
                         width = 1.2.dp,
                         brush = Brush.linearGradient(
-                            colors = if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Cyan.copy(alpha = .7f), Color.White.copy(alpha = .12f), ConvoBrand.Pink.copy(alpha = .7f))
+                            colors = if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), LiquidViolet.copy(alpha = .7f))
                         ),
                         shape = RoundedCornerShape(30.dp)
                     ),
@@ -778,13 +793,13 @@ fun AuthScreen(
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.AccountCircle, null, tint = ConvoBrand.Cyan, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.AccountCircle, null, tint = ConvoBrand.Pink, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(9.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(account.name.ifBlank { account.email.substringBefore('@') }, color = lp.text, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                                     Text(account.email, color = lp.textSoft, fontSize = 11.sp, maxLines = 1)
                                 }
-                                Text("Use", color = ConvoBrand.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Use", color = ConvoBrand.Pink, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
                     }
@@ -852,7 +867,7 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .height(58.dp)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF168CFF), Color(0xFF7B3DFF), Color(0xFFFF3D9A))))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFFFF2E88), Color(0xFFB04DFF), Color(0xFFFF6FAE))))
                             .border(1.dp, Color.White.copy(alpha = ctaGlow), RoundedCornerShape(22.dp))
                             .clickable(enabled = !authLoading && !isUploadingPic) {
                                 if (isLoginMode) {

@@ -785,9 +785,11 @@ fun ChatScreen(
     val chatThemeSpec = remember(chatTheme) { ChatThemeCatalog.find(chatTheme)?.takeIf { !it.adaptive } }
     val barColors = chatBarColors(chatThemeSpec, chatImageBackground != null)
     val chatGradientBg = chatThemeSpec?.brush
-        ?: Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.primary.copy(alpha = .12f), MaterialTheme.colorScheme.surfaceVariant))
-    val composerAccent = chatThemeSpec?.accent ?: MaterialTheme.colorScheme.primary
-    val bubbleAccent: Color? = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else null
+        ?: Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, ConvoPinkGlass.Pink.copy(alpha = .10f), MaterialTheme.colorScheme.surfaceVariant))
+    // v7.2 black + pink skin: with no theme chosen, the chat accent is hot pink.
+    // A picked theme's accent — or the app primary over a photo background — still wins.
+    val composerAccent = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else ConvoPinkGlass.Pink
+    val bubbleAccent: Color? = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else ConvoPinkGlass.Pink
 
     if (showThemePicker) {
         val premiumActive = currentUser?.isPremium == true && (currentUser?.premiumPlan == "lifetime" || (currentUser?.premiumUntil ?: 0L) > System.currentTimeMillis())
@@ -973,7 +975,7 @@ fun ChatScreen(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = composerAccent)
                         }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -988,20 +990,20 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
-                                        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), CircleShape)
+                                        .border(1.5.dp, composerAccent.copy(alpha = 0.55f), CircleShape)
                                 )
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                                        .background(composerAccent.copy(alpha = 0.16f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = updatedRecipient.name.take(1).uppercase(),
                                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = composerAccent
                                     )
                                 }
                             }
@@ -1036,7 +1038,7 @@ fun ChatScreen(
                                 text = if (isTyping) "typing…" else if (updatedRecipient.isOnline) "Active now" else formatLastSeen(updatedRecipient.lastActive),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = if (isTyping) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isTyping) MaterialTheme.colorScheme.primary else if (updatedRecipient.isOnline) Color(0xFF4CDB6A) else (barColors?.content?.copy(alpha = .72f) ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                color = if (isTyping) composerAccent else if (updatedRecipient.isOnline) Color(0xFF4CDB6A) else (barColors?.content?.copy(alpha = .72f) ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
                             )
                         }
                     }
@@ -1244,7 +1246,6 @@ fun ChatScreen(
                     reverseLayout = true
                 ) {
                     val lastSeenOwnId = visibleMessages.lastOrNull { it.senderId == currentUserId && it.seenByRecipient }?.messageId
-                    val newestOwnId = visibleMessages.lastOrNull { it.senderId == currentUserId }?.messageId
                     // Uploading photos / voice / files sit at the bottom (reverse layout → first items).
                     items(chatUploads.reversed(), key = { it.id }) { up ->
                         OutgoingUploadBubble(
@@ -1270,7 +1271,7 @@ fun ChatScreen(
                         val msg = chatReactions[rawMsg.messageId]?.let { live -> rawMsg.copy(reactions = rawMsg.reactions + live) } ?: rawMsg
                         val entranceAnimate = remember(msg.messageId) { msg.timestamp > chatOpenedAt - 1500L && enteredMessageIds.add(msg.messageId) }
                         val flash by animateFloatAsState(if (highlightedMessageId == msg.messageId) .22f else 0f, tween(450), label = "jump_flash")
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = spring(dampingRatio = .85f, stiffness = 320f)).messageEntrance(chatAppearance.messageAnimation, entranceAnimate, msg.senderId == currentUserId).background(MaterialTheme.colorScheme.primary.copy(alpha = flash), RoundedCornerShape(16.dp)).padding(bottom = if (msg.messageId == lastSeenOwnId || msg.messageId == newestOwnId) 20.dp else 0.dp)) {
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = spring(dampingRatio = .85f, stiffness = 320f)).messageEntrance(chatAppearance.messageAnimation, entranceAnimate, msg.senderId == currentUserId).background(MaterialTheme.colorScheme.primary.copy(alpha = flash), RoundedCornerShape(16.dp))) {
                         val isSentByMe = msg.senderId == currentUserId
                         // Reverse layout: "first in run" = the older message above came from someone else.
                         val position = visibleMessages.indexOfFirst { it.messageId == msg.messageId }
@@ -1283,6 +1284,9 @@ fun ChatScreen(
                             isSentByMe = isSentByMe,
                             isFirstInGroup = !sameSenderAbove,
                             isLastInGroup = !sameSenderBelow,
+                            // v7.2: the "seen" eye is drawn inside this bubble, next to
+                            // the timestamp — nothing hangs below the bubble any more.
+                            isLastSeen = msg.messageId == lastSeenOwnId,
                             onReplySelect = { replyingToMessage = msg },
                             onEditSelect = {
                                 if (isSentByMe) {
@@ -1359,28 +1363,10 @@ fun ChatScreen(
                                 }
                             }
                         )
-                        if (msg.messageId == newestOwnId) {
-                            val liveState = deliveryStates[msg.messageId]
-                            val statusLabel = when {
-                                msg.seenByRecipient -> tr("Seen")
-                                msg.deliveredToRecipient || liveState == "delivered" -> tr("Delivered · not seen yet")
-                                liveState == "pending" -> tr("Sending…")
-                                liveState == "failed" -> tr("Not sent — tap ! to retry")
-                                else -> tr("Sent · waiting for") + " " + updatedRecipient.name.substringBefore(' ').ifBlank { tr("them") }
-                            }
-                            Text(
-                                statusLabel,
-                                fontSize = 10.sp,
-                                color = if (chatThemeSpec?.isScene == true && !chatThemeSpec.light) Color.White.copy(alpha = .78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(end = if (msg.messageId == lastSeenOwnId) 24.dp else 6.dp).offset(y = 17.dp)
-                            )
-                        }
-                        if (msg.messageId == lastSeenOwnId) {
-                            SeenAvatar(
-                                updatedRecipient.profileImageUrl, updatedRecipient.name,
-                                Modifier.align(Alignment.BottomEnd).offset(x = 0.dp, y = 19.dp)
-                            )
-                        }
+                        // v7.2: no more under-bubble status line or SeenAvatar here — the
+                        // delivery state lives in the bubble's ticks, and the "seen" eye
+                        // sits next to the timestamp inside the bubble (isLastSeen above),
+                        // so the bottom of the bubble stays clean.
                         }
                     }
                 }
@@ -1603,8 +1589,10 @@ fun ChatScreen(
                     .then(ChatWindowInsets.composerPadding())
                     .glassmorphic(
                         isDark = isDark,
-                        backgroundColor = barColors?.container,
-                        borderColor = barColors?.border,
+                        // v7.2 black + pink skin: with no scene theme, the composer is a
+                        // near-black glass slab with a faint pink rim instead of plain surface.
+                        backgroundColor = barColors?.container ?: if (isDark) Color(0xFF140A16).copy(alpha = .82f) else null,
+                        borderColor = barColors?.border ?: if (isDark) ConvoPinkGlass.Pink.copy(alpha = .32f) else null,
                         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
                     )
             ) {
@@ -2322,7 +2310,10 @@ fun MessageBubbleItem(
     themeSpec: ChatThemeSpec? = null,
     autoSaveAllowed: Boolean = true,
     isFirstInGroup: Boolean = true,
-    isLastInGroup: Boolean = true
+    isLastInGroup: Boolean = true,
+    /** True for the newest own message the peer has seen: the tiny "seen" eye
+     *  is drawn next to the timestamp inside this bubble (v7.2). */
+    isLastSeen: Boolean = false
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showImageViewer by remember { mutableStateOf(false) }
@@ -2493,8 +2484,18 @@ fun MessageBubbleItem(
                                     else -> 0
                                 },
                                 tint = stickerMeta,
-                                seenTint = Color(0xFF1E9BE9),
+                                seenTint = ConvoPinkGlass.Rose,
                                 size = 14.dp
+                            )
+                        }
+                        // v7.2: same "seen" eye as text bubbles — next to the time, inside.
+                        if (isLastSeen && message.seenByRecipient) {
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                Icons.Default.Visibility,
+                                contentDescription = "Seen",
+                                tint = stickerMeta.copy(alpha = .85f),
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
@@ -2623,8 +2624,22 @@ fun MessageBubbleItem(
                                         else -> 0
                                     },
                                     tint = palette.meta,
-                                    seenTint = if (palette.text.luminance() > .6f) Color(0xFF9BE7FF) else Color(0xFF1E9BE9),
+                                    // v7.2: seen ticks read pink on the black + pink skin.
+                                    seenTint = if (palette.text.luminance() > .6f) Color(0xFFFF9CC9) else ConvoPinkGlass.Pink,
                                     size = 14.dp
+                                )
+                            }
+                            // v7.2: the "seen" eye lives here now — small and subtle next
+                            // to the timestamp + ticks, inside the bubble. The old
+                            // under-bubble SeenAvatar + status line are gone, so the
+                            // bottom of the bubble stays clean.
+                            if (isLastSeen && message.seenByRecipient) {
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    contentDescription = "Seen",
+                                    tint = palette.meta.copy(alpha = .85f),
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
