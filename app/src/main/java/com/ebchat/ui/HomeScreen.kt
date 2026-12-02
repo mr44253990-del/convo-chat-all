@@ -4784,6 +4784,7 @@ fun StoriesHorizontalSection(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(if (ringState == StoryRingState.MINE) "Your story" else story.senderName.split(" ").firstOrNull() ?: story.senderName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
             // v7.2: archive of your own stories. Only shown when you have at
             // least one — highlighted stories stay listed there after 12 hours.
             if (ownStories.isNotEmpty()) {
@@ -4804,7 +4805,6 @@ fun StoriesHorizontalSection(
                     }
                 }
             }
-        }
         } // v7.2 fix: close the main LazyRow's content lambda — the muted row
         // below lives in the Column, not inside the LazyRow.
         // v7.2: muted stories — a collapsed greyed row under the strip.
