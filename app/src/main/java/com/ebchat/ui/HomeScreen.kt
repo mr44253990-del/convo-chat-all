@@ -4805,6 +4805,8 @@ fun StoriesHorizontalSection(
                 }
             }
         }
+        } // v7.2 fix: close the main LazyRow's content lambda — the muted row
+        // below lives in the Column, not inside the LazyRow.
         // v7.2: muted stories — a collapsed greyed row under the strip.
         // Tap a muted story to show it again; nothing is deleted or uploaded.
         if (mutedGroups.isNotEmpty()) {

@@ -1,14 +1,12 @@
 package com.ebchat.data
 
 import android.content.Context
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +44,7 @@ import java.util.concurrent.TimeUnit
 @UnstableApi
 object SongCache {
     private const val CACHE_DIR_NAME = "media3_song_cache"
+    private const val PREFS_NAME = "song_cache_lengths"
     // NOTE: Media3 1.5.1 StandaloneDatabaseProvider takes only a Context, so the song
     // cache shares the default "exoplayer.db" index with the reels cache (different
     // cache dirs and different URL keys, so the two never collide). clearAll() therefore
@@ -100,10 +99,9 @@ object SongCache {
     fun isCached(context: Context, url: String): Boolean {
         if (!url.startsWith("http")) return false
         val simpleCache = getCache(context) ?: return false
-        val length = runCatching {
-            simpleCache.getContentMetadata(url).get(ContentMetadata.KEY_CONTENT_LENGTH, C.LENGTH_UNSET)
-        }.getOrNull() ?: return false
-        if (length <= 0) return false
+        // The length is the one recorded when the track was probed/downloaded (see
+        // knownLength): without a known total, "fully cached" cannot be claimed honestly.
+        val length = recordedLength(context, url) ?: return false
         val cached = runCatching { simpleCache.getCachedSpans(url).sumOf { it.length } }.getOrNull() ?: return false
         return cached >= length
     }
@@ -161,6 +159,11 @@ object SongCache {
         // Only this cache's directory: the index database is shared with the reels
         // cache (same default StandaloneDatabaseProvider), so it must NOT be deleted.
         runCatching { File(app.cacheDir, CACHE_DIR_NAME).deleteRecursively() }
+        // The recorded lengths belong to the deleted bytes: drop them too, so a
+        // re-downloaded track is measured honestly from scratch.
+        runCatching {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        }
     }
 
     private fun markDownloading(url: String, on: Boolean) {
@@ -169,11 +172,25 @@ object SongCache {
 
     /** Length the cache already knows (e.g. after a full play), else a cheap HEAD probe. */
     private fun knownLength(context: Context, url: String): Long? {
-        val cached = runCatching {
-            getCache(context)?.getContentMetadata(url)?.get(ContentMetadata.KEY_CONTENT_LENGTH, C.LENGTH_UNSET)
-        }.getOrNull()
-        if (cached != null && cached > 0) return cached
-        return probeLength(url)
+        recordedLength(context, url)?.let { return it }
+        return probeLength(url)?.also { recordLength(context, url, it) }
+    }
+
+    /**
+     * Known total lengths, kept in SharedPreferences (url -> bytes). Media3's content
+     * metadata API is not used for this: the length recorded at probe/download time is
+     * the only total the app can honestly compare cached bytes against.
+     */
+    private fun recordedLength(context: Context, url: String): Long? {
+        val v = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getLong(url, -1L)
+        return if (v > 0) v else null
+    }
+
+    private fun recordLength(context: Context, url: String, length: Long) {
+        if (length <= 0) return
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(url, length).apply()
     }
 
     /**
