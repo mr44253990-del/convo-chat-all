@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -128,22 +130,31 @@ fun StoryStickerPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // v7.3 warm glass: the selected sticker type reads as a warm pill.
+                    val warmChipColors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = WarmGlassTokens.Coral,
+                        selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White
+                    )
                     FilterChip(
                         selected = type == StoryStickerType.POLL,
                         onClick = { type = StoryStickerType.POLL },
                         label = { Text(tr("Poll")) },
+                        colors = warmChipColors,
                         leadingIcon = { Icon(Icons.Default.BarChart, null, modifier = Modifier.size(16.dp)) }
                     )
                     FilterChip(
                         selected = type == StoryStickerType.QUESTION,
                         onClick = { type = StoryStickerType.QUESTION },
                         label = { Text(tr("Question")) },
+                        colors = warmChipColors,
                         leadingIcon = { Icon(Icons.Default.TextFields, null, modifier = Modifier.size(16.dp)) }
                     )
                     FilterChip(
                         selected = type == StoryStickerType.COUNTDOWN,
                         onClick = { type = StoryStickerType.COUNTDOWN },
                         label = { Text(tr("Countdown")) },
+                        colors = warmChipColors,
                         leadingIcon = { Icon(Icons.Default.Timer, null, modifier = Modifier.size(16.dp)) }
                     )
                 }
@@ -160,7 +171,13 @@ fun StoryStickerPickerDialog(
                     },
                     supportingText = { Text("${question.length}/${StorySticker.MAX_QUESTION_CHARS}") },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    singleLine = true,
+                    shape = RoundedCornerShape(WarmGlassTokens.CornerTile),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = WarmGlassTokens.Coral,
+                        unfocusedBorderColor = WarmGlassTokens.Coral.copy(alpha = .35f),
+                        cursorColor = WarmGlassTokens.CoralDeep
+                    )
                 )
                 if (type == StoryStickerType.POLL) {
                     options.forEachIndexed { index, option ->
@@ -222,7 +239,16 @@ fun StoryStickerPickerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onAdd(draft.cleaned()) }, enabled = draft.isValid()) {
+            Button(
+                onClick = { onAdd(draft.cleaned()) },
+                enabled = draft.isValid(),
+                shape = RoundedCornerShape(WarmGlassTokens.CornerPill),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WarmGlassTokens.CoralDeep,
+                    contentColor = Color.White,
+                    disabledContainerColor = WarmGlassTokens.Coral.copy(alpha = .35f)
+                )
+            ) {
                 Text(tr("Add sticker"))
             }
         },
@@ -259,9 +285,12 @@ fun StoryStickerCard(
     onAnswer: (String) -> Unit
 ) {
     val mine = responses.filter { it.stickerId == sticker.id }
+    // v7.3 warm glass: a warm coral-tinted glass card with a bright rim, so the
+    // sticker reads as part of the warm story viewer instead of plain white glass.
     Surface(
-        color = Color.White.copy(alpha = .14f),
-        shape = RoundedCornerShape(18.dp),
+        color = WarmGlassTokens.Coral.copy(alpha = .30f),
+        shape = RoundedCornerShape(WarmGlassTokens.CornerTile),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -310,8 +339,9 @@ private fun PollStickerBody(
         val selected = myVote == index
         Surface(
             onClick = { onVote(index) },
-            color = if (selected) Color.White.copy(alpha = .34f) else Color.White.copy(alpha = .12f),
+            color = if (selected) WarmGlassTokens.Coral.copy(alpha = .55f) else Color.White.copy(alpha = .12f),
             shape = RoundedCornerShape(12.dp),
+            border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .65f)) else null,
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(Modifier.fillMaxWidth()) {
@@ -320,7 +350,7 @@ private fun PollStickerBody(
                     Modifier
                         .fillMaxWidth((percent / 100f).coerceIn(0f, 1f))
                         .height(38.dp)
-                        .background(Color.White.copy(alpha = .22f), RoundedCornerShape(12.dp))
+                        .background(WarmGlassTokens.PinkSoft.copy(alpha = .45f), RoundedCornerShape(12.dp))
                 )
                 Row(
                     Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 12.dp),
@@ -375,7 +405,13 @@ private fun QuestionStickerBody(
         Button(
             onClick = { onAnswer(text.trim()) },
             enabled = text.isNotBlank() && text.trim() != myAnswer,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(WarmGlassTokens.CornerPill),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = WarmGlassTokens.CoralDeep,
+                contentColor = Color.White,
+                disabledContainerColor = WarmGlassTokens.Coral.copy(alpha = .35f)
+            )
         ) {
             Text(if (myAnswer.isBlank()) tr("Send answer") else tr("Update answer"))
         }

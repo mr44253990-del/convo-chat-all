@@ -71,10 +71,10 @@ object ConvoPinkGlass {
 /** Device-local look of chat bubbles. Every value is clamped by [sanitized]. */
 @Immutable
 data class ChatAppearance(
-    /** auto, liquid, neon, outline, solid, minimal */
-    val bubbleStyle: String = "liquid",
+    /** auto, liquid, neon, outline, solid, minimal, warm */
+    val bubbleStyle: String = "warm",
     val borderWidth: Float = 1f,
-    val cornerRadius: Float = 22f,
+    val cornerRadius: Float = 26f,
     val tail: Boolean = true,
     val maxWidthFraction: Float = .80f,
     /** Space between the screen edge and bubbles. */
@@ -108,7 +108,7 @@ data class ChatAppearance(
         SimpleDateFormat(if (use24h) "HH:mm" else "hh:mm a", Locale.getDefault()).format(Date(timestamp))
 
     companion object {
-        val STYLES = listOf("auto", "liquid", "neon", "gradient", "frosted", "depth", "aurora", "glow", "candy", "outline", "solid", "minimal")
+        val STYLES = listOf("auto", "liquid", "neon", "gradient", "frosted", "depth", "aurora", "glow", "candy", "outline", "solid", "minimal", "warm")
         val ANIMATIONS = listOf("none", "fade", "slide", "pop", "bounce", "swing")
         fun animationLabel(id: String) = when (id) {
             "none" -> "Off"
@@ -132,6 +132,7 @@ data class ChatAppearance(
             "aurora" -> "Aurora"
             "glow" -> "Inner glow"
             "candy" -> "Candy stripe"
+            "warm" -> "Warm glass"
             else -> style
         }
     }
@@ -165,20 +166,23 @@ fun rememberBubblePalette(isSent: Boolean, spec: ChatThemeSpec?, bubbleAccent: C
         // incoming bubbles stay calm and translucent so long conversations remain readable.
         // v7.2 black + pink skin: the default outgoing bubble is hot pink → violet-pink
         // (a user-picked theme accent or bubbleAccent still wins via [bubbleAccent]).
+        // v7.3 warm glass skin: the default outgoing bubble is coral -> pink
+        // ([WarmGlassTokens]), and the default incoming bubble is warm white glass
+        // over the warm gradient — a picked theme accent still wins either way.
         var fill = when {
             spec?.isScene == true -> (if (isSent) spec.outgoingFill else spec.incomingFill) ?: accent.copy(alpha = .6f)
             isSent -> bubbleAccent?.copy(alpha = .96f) ?: if (isDark) {
-                // Hot pink → violet-pink gradient in dark mode (high contrast, still premium).
-                lerpColor(ConvoPinkGlass.HotPink, ConvoPinkGlass.VioletPink, .45f).copy(alpha = .96f)
+                // Warm coral -> pink in dark mode (high contrast, still premium).
+                lerpColor(WarmGlassTokens.Coral, WarmGlassTokens.Pink, .60f).copy(alpha = .96f)
             } else {
-                lerpColor(scheme.primary, ConvoPinkGlass.Pink, .45f).copy(alpha = .94f)
+                lerpColor(WarmGlassTokens.Coral, WarmGlassTokens.Pink, .45f).copy(alpha = .94f)
             }
-            else -> if (isDark) Color.White.copy(alpha = .075f) else scheme.surfaceVariant.copy(alpha = .92f)
+            else -> warmIncomingFill(isDark)
         }
         var border = when {
             spec?.isScene == true -> accent.copy(alpha = if (isSent) .95f else .55f)
             isSent -> Color.White.copy(alpha = if (isDark) .17f else .28f)
-            else -> scheme.onSurface.copy(alpha = if (isDark) .10f else .09f)
+            else -> warmIncomingBorder(isDark)
         }
         when (style) {
             "outline" -> {
@@ -207,7 +211,7 @@ fun rememberBubblePalette(isSent: Boolean, spec: ChatThemeSpec?, bubbleAccent: C
         val effective = fill.compositeOver(baseBackground)
         val text = when {
             isSent && style !in setOf("outline", "minimal") -> Color.White
-            effective.luminance() > .55f -> Color(0xFF17142A)
+            effective.luminance() > .55f -> WarmGlassTokens.Ink
             else -> Color.White
         }
         BubblePalette(
@@ -279,6 +283,35 @@ fun Modifier.chatBubble(style: String, shape: Shape, palette: BubblePalette, app
                     cornerRadius = CornerRadius(1.dp.toPx())
                 )
             }
+        // v7.3 "warm": Nuvie-style warm glass — a soft diagonal coral -> pink
+        // gradient for outgoing bubbles (incoming bubbles stay warm white
+        // glass via the palette fill) with the same wet-glass specular band
+        // as "liquid", so long conversations keep their warm glow.
+        "warm" -> m.background(
+            Brush.linearGradient(
+                listOf(
+                    palette.fillTop,
+                    palette.fill,
+                    lerpColor(palette.fill, WarmGlassTokens.PinkSoft, .30f)
+                )
+            )
+        )
+            .drawBehind {
+                // Top specular band: the "wet glass" highlight.
+                drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = .26f), Color.Transparent), endY = size.height * .55f),
+                    topLeft = Offset(size.width * .03f, 1.dp.toPx()),
+                    size = Size(size.width * .94f, size.height * .46f),
+                    cornerRadius = CornerRadius(radius.toPx())
+                )
+                // Inner rim light along the top edge.
+                drawRoundRect(
+                    color = Color.White.copy(alpha = .30f),
+                    topLeft = Offset(radius.toPx() * .5f, 1.dp.toPx()),
+                    size = Size((size.width - radius.toPx()).coerceAtLeast(1f), 1.dp.toPx()),
+                    cornerRadius = CornerRadius(1.dp.toPx())
+                )
+            }
         "gradient" -> m.background(
             Brush.linearGradient(listOf(lerpColor(palette.fill, palette.accent, .15f), palette.fill, lerpColor(palette.fill, Color(0xFFFF4FA3), .35f)))
         )
@@ -309,7 +342,7 @@ fun Modifier.chatBubble(style: String, shape: Shape, palette: BubblePalette, app
         else -> m.background(palette.fill)
     }
     if (borderWidth > 0.dp && palette.border.alpha > 0f) {
-        m = if (style == "liquid") {
+        m = if (style == "liquid" || style == "warm") {
             m.border(borderWidth, Brush.verticalGradient(listOf(Color.White.copy(alpha = .55f), palette.border, Color.White.copy(alpha = .06f))), shape)
         } else m.border(borderWidth, palette.border, shape)
     }

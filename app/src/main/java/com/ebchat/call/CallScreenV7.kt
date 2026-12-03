@@ -3,6 +3,7 @@ package com.ebchat.call
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,11 +37,14 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +53,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ebchat.ui.WarmGlassTokens
+import com.ebchat.ui.warmAccentBrush
+import com.ebchat.ui.warmCallBackgroundBrush
+import com.ebchat.ui.warmEndCallBrush
+import com.ebchat.ui.warmPressScale
+import com.ebchat.ui.warmSpeakerHaloBrush
+import com.ebchat.ui.WarmCallTileColor
 
 /**
  * v7 in-call UI. Self-contained: it takes plain state + callbacks and never touches
@@ -113,15 +124,14 @@ data class CallScreenV7Callbacks(
     val onMessage: () -> Unit = {}
 )
 
-// v7.2 black + pink premium liquid-glass skin: near-black base with a deep
-// pink wash, glass control buttons, pink active states and a pink avatar ring.
-// End stays red and Answer stays green — those colours mean something.
-private val CallBackground = Brush.verticalGradient(
-    listOf(Color(0xFF160510), Color(0xFF05030A))
-)
-private val CallTileBackground = Color(0xFF171019)
-private val CallPink = Color(0xFFFF3D9A)
-private val CallPinkViolet = Color(0xFFB04DFF)
+// v7.3 warm glass skin: deep warm-plum background with a soft coral wash,
+// warm glass tiles, coral -> pink -> violet accent, pink halo on the active
+// speaker, warm pill End button. End stays red and Answer stays green —
+// those colours mean something.
+private val CallBackground = warmCallBackgroundBrush()
+private val CallTileBackground = WarmCallTileColor
+private val CallPink = WarmGlassTokens.Pink
+private val CallPinkViolet = WarmGlassTokens.Violet
 private val EndRed = Color(0xFFE53935)
 private val AnswerGreen = Color(0xFF2ECC71)
 
@@ -158,11 +168,11 @@ fun CallScreenV7(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                // Soft pink halo behind the avatar — the liquid-glass glow.
+                // Soft warm halo behind the avatar — the liquid-glass glow.
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         Modifier.size(240.dp)
-                            .background(Brush.radialGradient(listOf(CallPink.copy(alpha = .32f), Color.Transparent)), CircleShape)
+                            .background(warmSpeakerHaloBrush(), CircleShape)
                     )
                     CallAvatarV7(
                         name = state.callerName,
@@ -193,9 +203,9 @@ fun CallScreenV7(
                 Modifier.align(Alignment.TopEnd)
                     .padding(top = 108.dp, end = 14.dp)
                     .size(width = 96.dp, height = 128.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(CallTileBackground)
-                    .border(1.dp, CallPink.copy(alpha = .35f), RoundedCornerShape(18.dp))
+                    .border(1.dp, CallPink.copy(alpha = .45f), RoundedCornerShape(20.dp))
             ) {
                 localVideo()
                 Text(
@@ -235,26 +245,32 @@ fun GroupCallScreenV7(
     val others = participants.filterNot { it.uid == active?.uid }
     Box(modifier.fillMaxSize().background(CallBackground)) {
         Column(Modifier.fillMaxSize().padding(bottom = 118.dp)) {
-            // Active speaker, large — pink ring marks who is speaking.
+            // Active speaker, large — a warm coral/pink halo and gradient rim
+            // mark who is speaking.
             if (active != null) {
                 Box(
                     Modifier.fillMaxWidth().weight(1f).padding(12.dp)
-                        .clip(RoundedCornerShape(20.dp)).background(CallTileBackground)
-                        .border(1.5.dp, CallPink.copy(alpha = .45f), RoundedCornerShape(20.dp))
-                        .clickable { onParticipantClick(active) }
+                        .background(warmSpeakerHaloBrush(), RoundedCornerShape(28.dp))
                 ) {
-                    videoSlot(active)
-                    if (!active.videoOn) {
-                        CallAvatarV7(
-                            name = active.name, image = active.image,
-                            size = 120, initialsSize = 44.sp,
-                            modifier = Modifier.align(Alignment.Center)
+                    Box(
+                        Modifier.fillMaxSize().padding(5.dp)
+                            .clip(RoundedCornerShape(24.dp)).background(CallTileBackground)
+                            .border(2.dp, warmAccentBrush, RoundedCornerShape(24.dp))
+                            .clickable { onParticipantClick(active) }
+                    ) {
+                        videoSlot(active)
+                        if (!active.videoOn) {
+                            CallAvatarV7(
+                                name = active.name, image = active.image,
+                                size = 120, initialsSize = 44.sp,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        ParticipantLabelV7(
+                            participant = active, isActiveSpeaker = true,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
                         )
                     }
-                    ParticipantLabelV7(
-                        participant = active, isActiveSpeaker = true,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
-                    )
                 }
             } else {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -271,12 +287,12 @@ fun GroupCallScreenV7(
                 ) {
                     items(others, key = { it.uid }) { participant ->
                         Box(
-                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))
+                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(20.dp))
                                 .background(CallTileBackground)
                                 .border(
                                     1.dp,
                                     if (participant.isActiveSpeaker) CallPink.copy(alpha = .6f) else Color.White.copy(alpha = .12f),
-                                    RoundedCornerShape(16.dp)
+                                    RoundedCornerShape(20.dp)
                                 )
                                 .clickable { onParticipantClick(participant) }
                         ) {
@@ -334,7 +350,7 @@ fun CallScreenV7Incoming(
             Box(contentAlignment = Alignment.Center) {
                 Box(
                     Modifier.size(220.dp)
-                        .background(Brush.radialGradient(listOf(CallPink.copy(alpha = .32f), Color.Transparent)), CircleShape)
+                        .background(warmSpeakerHaloBrush(), CircleShape)
                 )
                 CallAvatarV7(
                     name = state.callerName, image = state.callerImage,
@@ -409,10 +425,10 @@ private fun CallControlRowV7(
             label = if (state.isVideo) "Audio" else "Video",
             onClick = callbacks.onSwitchAudioVideo
         )
-        // End: red and larger than the other five.
+        // End: a warm red pill, larger than the other five.
         CallControlButtonV7(
             icon = Icons.Default.CallEnd, label = "End",
-            background = EndRed, size = 72, onClick = callbacks.onEnd
+            pill = true, onClick = callbacks.onEnd
         )
     }
 }
@@ -422,24 +438,42 @@ private fun CallControlButtonV7(
     icon: ImageVector,
     label: String,
     active: Boolean = false,
-    // v7.2: frosted glass by default; an active control (muted, camera off…)
-    // fills hot pink instead of plain white.
-    background: Color = Color.White.copy(alpha = .12f),
+    // v7.3: warm glass by default; an active control (muted, camera off…)
+    // fills with the warm coral -> pink gradient instead of plain white.
+    background: Color = Color.White.copy(alpha = .16f),
     size: Int = 56,
+    /** Warm pill (End): wider than tall, coral-deep -> red gradient. */
+    pill: Boolean = false,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressScale = warmPressScale(interactionSource)
+    val shape = if (pill) RoundedCornerShape(999.dp) else CircleShape
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(size.dp).clip(CircleShape)
-                .background(if (active) CallPink else background)
-                .border(1.dp, if (active) CallPink.copy(alpha = .6f) else Color.White.copy(alpha = .18f), CircleShape)
-                .clickable(onClick = onClick),
+            Modifier
+                .then(if (pill) Modifier.width(88.dp).height(56.dp) else Modifier.size(size.dp))
+                .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                .clip(shape)
+                .then(
+                    when {
+                        pill -> Modifier.background(warmEndCallBrush)
+                        active -> Modifier.background(warmAccentBrush)
+                        else -> Modifier.background(background)
+                    }
+                )
+                .border(
+                    1.dp,
+                    if (active || pill) CallPink.copy(alpha = .6f) else Color.White.copy(alpha = .18f),
+                    shape
+                )
+                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 icon, label,
                 tint = Color.White,
-                modifier = Modifier.size((size * 0.45f).dp)
+                modifier = Modifier.size(if (pill) 26.dp else (size * 0.45f).dp)
             )
         }
         Spacer(Modifier.height(5.dp))
@@ -455,11 +489,15 @@ private fun CallActionButtonV7(
     size: Int = 68,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressScale = warmPressScale(interactionSource)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(size.dp).clip(CircleShape).background(background)
+            Modifier.size(size.dp)
+                .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                .clip(CircleShape).background(background)
                 .border(1.dp, Color.White.copy(alpha = .18f), CircleShape)
-                .clickable(onClick = onClick),
+                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, label, tint = Color.White, modifier = Modifier.size((size * 0.45f).dp))
@@ -539,11 +577,11 @@ private fun CallAvatarV7(
     initialsSize: androidx.compose.ui.unit.TextUnit = 54.sp,
     modifier: Modifier = Modifier
 ) {
-    // v7.2: hot pink → violet-pink gradient with a soft white rim (photo covers
-    // it when present, so the gradient only shows behind initials).
+    // v7.3: warm coral -> pink -> violet gradient with a soft white rim (photo
+    // covers it when present, so the gradient only shows behind initials).
     Box(
         modifier.size(size.dp).clip(CircleShape)
-            .background(Brush.linearGradient(listOf(CallPink, CallPinkViolet)))
+            .background(Brush.linearGradient(listOf(WarmGlassTokens.Coral, CallPink, CallPinkViolet)))
             .border(2.dp, Color.White.copy(alpha = .25f), CircleShape),
         contentAlignment = Alignment.Center
     ) {

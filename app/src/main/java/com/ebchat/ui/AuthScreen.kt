@@ -222,7 +222,7 @@ fun AuthScreen(
 
     val animatedColor1 by infiniteTransition.animateColor(
         initialValue = Color(0xFFFF2E88), // Hot Pink
-        targetValue = if (reducedMotion) Color(0xFFFF2E88) else Color(0xFFB04DFF),  // Violet-Pink
+        targetValue = if (reducedMotion) Color(0xFFFF2E88) else Color(0xFFFF8A6B),  // v7.3 warm: Coral
         animationSpec = infiniteRepeatable(
             animation = tween(4500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -239,8 +239,8 @@ fun AuthScreen(
         label = "color2"
     )
     val animatedColor3 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF9C1B5E), // Deep Magenta
-        targetValue = if (reducedMotion) Color(0xFF9C1B5E) else Color(0xFFFF3D9A),  // Signature Pink
+        initialValue = Color(0xFFF96D4A), // v7.3 warm: Coral Deep (was Deep Magenta)
+        targetValue = if (reducedMotion) Color(0xFFF96D4A) else Color(0xFFFF3D9A),  // Signature Pink
         animationSpec = infiniteRepeatable(
             animation = tween(6500, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -251,7 +251,7 @@ fun AuthScreen(
     // Phase F (§8.1): reduced motion — static brand colours, no drifting gradient.
     val color1 = if (reducedMotion) Color(0xFFFF2E88) else animatedColor1
     val color2 = if (reducedMotion) Color(0xFFFF6FAE) else animatedColor2
-    val color3 = if (reducedMotion) Color(0xFF9C1B5E) else animatedColor3
+    val color3 = if (reducedMotion) Color(0xFFF96D4A) else animatedColor3
 
     val loginPrefs = remember { context.getSharedPreferences("convo_login", android.content.Context.MODE_PRIVATE) }
     var milkLook by remember { mutableStateOf(loginPrefs.getBoolean("milk_look", false)) }
@@ -318,7 +318,9 @@ fun AuthScreen(
         // v5.6: the dark look is "liquid glass" (flowing violet / blue glass on black); the light
         // "milk glass" look keeps its aurora.
         // v7.2 black + pink skin: the dark liquid glass flows hot pink → violet-pink on black.
-        if (lp.milk) { LoginAuroraBackground(true); LoginNovaLayer(true) } else LiquidGlassBackground(violet = Color(0xFFFF3D9A), blue = Color(0xFFB04DFF))
+        // v7.3 warm: the dark liquid glass flows hot pink -> coral on black
+        // (was pink -> violet-blue).
+        if (lp.milk) { LoginAuroraBackground(true); LoginNovaLayer(true) } else LiquidGlassBackground(violet = Color(0xFFFF3D9A), blue = Color(0xFFFF8A6B))
         // Soft pink glow orbs drifting behind the form (dark look only) — the
         // liquid-glass depth layer. Static with reduced motion.
         if (!lp.milk) {
@@ -328,7 +330,7 @@ fun AuthScreen(
             )
             Box(
                 Modifier.align(Alignment.BottomStart).offset(x = (-orbDrift).dp, y = (-140).dp).size(260.dp)
-                    .background(Brush.radialGradient(listOf(Color(0xFFB04DFF).copy(alpha = .26f), Color.Transparent)), CircleShape)
+                    .background(Brush.radialGradient(listOf(Color(0xFFFF8A6B).copy(alpha = .26f), Color.Transparent)), CircleShape)
             )
         }
         Column(
@@ -369,7 +371,7 @@ fun AuthScreen(
                 LiquidLogoTile(size = 112.dp, orbit = true)
                 LiquidWordmark(fontSize = 36)
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.width(230.dp).height(2.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, LiquidPink, LiquidViolet, Color.Transparent))))
+                Box(Modifier.width(230.dp).height(2.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, LiquidPink, WarmGlassTokens.Coral, Color.Transparent))))
             }
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -527,7 +529,7 @@ fun AuthScreen(
                         .fillMaxHeight()
                         .offset(x = pillOffset)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFFFF2E88), Color(0xFFB04DFF))))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFFFF8A6B), Color(0xFFFF2E88))))
                 )
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(
@@ -558,7 +560,7 @@ fun AuthScreen(
                 ElevatedCard(
                     modifier = Modifier.fillMaxWidth().border(
                         1.2.dp,
-                        Brush.linearGradient(if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), LiquidViolet.copy(alpha = .7f))),
+                        Brush.linearGradient(if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), WarmGlassTokens.Coral.copy(alpha = .7f))),
                         RoundedCornerShape(30.dp)
                     ),
                     shape = RoundedCornerShape(30.dp),
@@ -591,7 +593,7 @@ fun AuthScreen(
                     .border(
                         width = 1.2.dp,
                         brush = Brush.linearGradient(
-                            colors = if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), LiquidViolet.copy(alpha = .7f))
+                            colors = if (lp.milk) lp.cardBorder else listOf(ConvoBrand.Pink.copy(alpha = .7f), Color.White.copy(alpha = .12f), WarmGlassTokens.Coral.copy(alpha = .7f))
                         ),
                         shape = RoundedCornerShape(30.dp)
                     ),
@@ -867,7 +869,7 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .height(58.dp)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFFFF2E88), Color(0xFFB04DFF), Color(0xFFFF6FAE))))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFFFF8A6B), Color(0xFFFF2E88), Color(0xFFFF6FAE))))
                             .border(1.dp, Color.White.copy(alpha = ctaGlow), RoundedCornerShape(22.dp))
                             .clickable(enabled = !authLoading && !isUploadingPic) {
                                 if (isLoginMode) {

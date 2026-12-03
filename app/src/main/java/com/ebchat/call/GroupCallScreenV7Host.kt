@@ -68,6 +68,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.ebchat.data.Group
 import com.ebchat.data.User
+import com.ebchat.ui.WarmGlassTokens
 import com.ebchat.ui.tr
 import com.ebchat.ui.FirebaseAuthSafe
 import kotlinx.coroutines.delay
@@ -378,12 +379,12 @@ fun GroupCallScreenV7Host(
     Box(Modifier.fillMaxSize()) {
         when {
             !joinRequested -> {
-                // v7.2 black + pink skin: dark glass card with a pink rim.
+                // v7.3 warm glass skin: warm plum glass card with a warm pink rim.
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(12.dp)
-                        .border(1.dp, Color(0xFFFF3D9A).copy(alpha = .35f), RoundedCornerShape(24.dp)),
+                        .border(1.dp, WarmGlassTokens.Pink.copy(alpha = .45f), RoundedCornerShape(24.dp)),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B14).copy(alpha = 0.92f))
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2E1826).copy(alpha = 0.95f))
                 ) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Group call ready", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -393,7 +394,7 @@ fun GroupCallScreenV7Host(
                                 permissionResult = null
                                 joinRequested = true
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3D9A), contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = WarmGlassTokens.Pink, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             androidx.compose.material3.Icon(Icons.Default.Call, contentDescription = null)
@@ -463,7 +464,7 @@ fun GroupCallScreenV7Host(
                         shape = RoundedCornerShape(50),
                         color = Color.Black.copy(alpha = .55f),
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 168.dp)
-                            .border(1.dp, Color(0xFFFF3D9A).copy(alpha = .35f), RoundedCornerShape(50))
+                            .border(1.dp, WarmGlassTokens.Pink.copy(alpha = .45f), RoundedCornerShape(50))
                     ) {
                         Text(
                             "Video paused — poor connection (tap Camera to restart video)",
@@ -490,8 +491,8 @@ fun GroupCallScreenV7Host(
                         }
                         Surface(
                             shape = RoundedCornerShape(50),
-                            // v7.2: a raised hand fills hot pink instead of white.
-                            color = if (state.handRaised) Color(0xFFFF3D9A) else Color.White.copy(alpha = .16f),
+                            // v7.3: a raised hand fills warm pink instead of white.
+                            color = if (state.handRaised) WarmGlassTokens.Pink else Color.White.copy(alpha = .16f),
                             modifier = Modifier.clickable { GroupCallEngine.toggleHand() }
                         ) {
                             Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -512,7 +513,12 @@ fun GroupCallScreenV7Host(
             val isHost = GroupCallEngine.isHost()
             val target = state.participants.find { it.uid == p.uid }
             Dialog(onDismissRequest = { hostMenuParticipant = null }) {
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+                // v7.3 warm glass skin: warm cream card with a soft pink rim.
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = WarmGlassTokens.Cream,
+                    modifier = Modifier.border(1.dp, WarmGlassTokens.Pink.copy(alpha = .25f), RoundedCornerShape(28.dp))
+                ) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         if (p.muted) Text("Muted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

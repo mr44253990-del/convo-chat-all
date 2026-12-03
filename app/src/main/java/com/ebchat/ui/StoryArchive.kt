@@ -66,9 +66,12 @@ fun StoryArchiveDialog(
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
+        // v7.3 warm glass: translucent warm surface with a coral rim over the
+        // warm background, 28dp corners like the rest of the warm language.
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(WarmGlassTokens.CornerCard),
+            color = WarmGlassTokens.GlassSurfaceStrong,
+            border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.Coral.copy(alpha = .35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
@@ -100,8 +103,9 @@ fun StoryArchiveDialog(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f))
+                                    .clip(RoundedCornerShape(WarmGlassTokens.CornerTile))
+                                    .background(WarmGlassTokens.Peach.copy(alpha = .55f))
+                                    .border(1.dp, WarmGlassTokens.GlassBorder, RoundedCornerShape(WarmGlassTokens.CornerTile))
                                     .clickable { onStorySelected(story); onDismiss() }
                                     .padding(10.dp)
                             ) {
@@ -159,7 +163,7 @@ fun StoryArchiveDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text(tr("Close")) }
+                    TextButton(onClick = onDismiss) { Text(tr("Close"), color = WarmGlassTokens.CoralDeep, fontWeight = FontWeight.Bold) }
                 }
             }
         }

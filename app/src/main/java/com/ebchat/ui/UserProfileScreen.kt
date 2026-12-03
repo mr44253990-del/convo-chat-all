@@ -133,7 +133,7 @@ fun UserProfileScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .94f))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = WarmGlassTokens.GlassSurfaceStrong)
             )
         }
     ) { padding ->
@@ -155,7 +155,7 @@ fun UserProfileScreen(
                             AsyncImage(
                                 model = liveUser.profileImageUrl.ifBlank { null }, contentDescription = liveUser.name,
                                 error = painterResource(R.drawable.img_app_logo), contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(118.dp).clip(CircleShape).border(5.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                modifier = Modifier.size(118.dp).clip(CircleShape).border(5.dp, warmAccentBrush, CircleShape)
                             )
                             Box(Modifier.size(24.dp).clip(CircleShape).background(MaterialTheme.colorScheme.background).padding(4.dp).clip(CircleShape).background(if (liveUser.isOnline) Color(0xFF45D483) else MaterialTheme.colorScheme.outline))
                         }
@@ -169,7 +169,7 @@ fun UserProfileScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(liveUser.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.weight(1f, fill = false))
                             if (liveUser.activeProfileType.equals("Creator", ignoreCase = true)) {
-                                Surface(color = Color(0xFF6C4BFF), shape = CircleShape) {
+                                Surface(color = WarmGlassTokens.CoralDeep, shape = CircleShape) {
                                     Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(14.dp), tint = Color.White)
                                         Spacer(Modifier.width(4.dp)); Text("Creator", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
@@ -228,7 +228,7 @@ fun UserProfileScreen(
 
             if (liveUser.publicContactEmail.isNotBlank() || liveUser.socialLinks.any { it.value.isNotBlank() }) {
                 item(key = "contact_card") {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .52f))) {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(WarmGlassTokens.CornerCard), colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong), border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)) {
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Digital contact card", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                             if (liveUser.publicContactEmail.isNotBlank()) {
@@ -252,7 +252,7 @@ fun UserProfileScreen(
             }
 
             if (isMe) item(key = "profile_qr") {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .52f))) {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(WarmGlassTokens.CornerCard), colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong), border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)) {
                     Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.QrCode2, null, tint = MaterialTheme.colorScheme.primary)
@@ -276,9 +276,9 @@ fun UserProfileScreen(
             if (isMe) item(key = "profile_viewers_summary") {
                 val weekAgo = remember { System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000 }
                 val weekCount = profileViewers.count { it.lastViewedAt >= weekAgo }
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(26.dp)) {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(WarmGlassTokens.CornerCard), colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong), border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Visibility, null, tint = Color(0xFFD18B12))
+                        Icon(Icons.Outlined.Visibility, null, tint = WarmGlassTokens.CoralDeep)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text("$weekCount profile ${if (weekCount == 1) "view" else "views"} this week", fontWeight = FontWeight.ExtraBold)
@@ -301,18 +301,20 @@ fun UserProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(26.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF0A1635), Color(0xFF1B0F39), Color(0xFF321249))))
+                            // v7.3 warm glass: the preview keeps its dark glass feel but
+                            // in warm dusk tones (plum -> pink) instead of navy/cyan.
+                            .background(Brush.linearGradient(listOf(Color(0xFF2B1526), Color(0xFF7A2E5E), Color(0xFFFF2E88))))
                     ) {
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .alpha(previewGlow)
-                                .background(Brush.radialGradient(listOf(Color(0xFF57D9FF), Color.Transparent)))
+                                .background(Brush.radialGradient(listOf(WarmGlassTokens.Coral.copy(alpha = .85f), Color.Transparent)))
                         )
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("PROFILE PREVIEW", color = Color(0xFF9CA8C7), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-                                Icon(Icons.Outlined.OpenInNew, "Open profile link", tint = Color(0xFF8EEBFF), modifier = Modifier.size(17.dp))
+                                Text("PROFILE PREVIEW", color = WarmGlassTokens.PinkPale, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                                Icon(Icons.Outlined.OpenInNew, "Open profile link", tint = WarmGlassTokens.PinkPale, modifier = Modifier.size(17.dp))
                             }
                             Surface(
                                 color = Color.Black.copy(alpha = .22f),
@@ -331,11 +333,11 @@ fun UserProfileScreen(
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(liveUser.name, color = Color.White, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("@${liveUser.username}", color = Color(0xFFB8C2E3), fontSize = 11.sp)
+                                            Text("@${liveUser.username}", color = WarmGlassTokens.PinkPale, fontSize = 11.sp)
                                         }
                                         Box(Modifier.size(9.dp).clip(CircleShape).background(if (liveUser.isOnline) Color(0xFF45D483) else Color(0xFF68728E)))
                                     }
-                                    Text(profileLink, color = Color(0xFF83DFFF), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(profileLink, color = WarmGlassTokens.Peach, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -355,27 +357,28 @@ fun UserProfileScreen(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(26.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF0B1B3A), Color(0xFF13284F), Color(0xFF0A3550))))
-                            .border(1.dp, Color(0xFF4FA8FF).copy(alpha = .38f), RoundedCornerShape(26.dp))
+                            // v7.3 warm glass: plum -> pink dusk instead of dark blue.
+                            .background(Brush.linearGradient(listOf(Color(0xFF4A1E3C), Color(0xFF7A2E5E), Color(0xFFFF2E88))))
+                            .border(1.dp, WarmGlassTokens.PinkSoft.copy(alpha = .45f), RoundedCornerShape(26.dp))
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     Modifier.size(38.dp).clip(RoundedCornerShape(13.dp))
-                                        .background(Color(0xFF2F8DFF).copy(alpha = .22f)),
+                                        .background(WarmGlassTokens.Coral.copy(alpha = .28f)),
                                     contentAlignment = Alignment.Center
-                                ) { Icon(Icons.Outlined.Language, null, Modifier.size(20.dp), tint = Color(0xFF8CCBFF)) }
+                                ) { Icon(Icons.Outlined.Language, null, Modifier.size(20.dp), tint = WarmGlassTokens.Peach) }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text("Convo profile", color = Color.White, fontWeight = FontWeight.ExtraBold)
-                                    Text("convochat://profile", fontSize = 11.sp, color = Color(0xFFB7C6E4))
+                                    Text("convochat://profile", fontSize = 11.sp, color = WarmGlassTokens.PinkPale)
                                 }
                             }
                             Text(
                                 if (isMe) "Your photo, bio and stats. Share the link — it opens your profile in the Convo Chat app."
                                 else "Share ${liveUser.name}'s profile — the link opens it in the Convo Chat app.",
                                 fontSize = 11.sp,
-                                color = Color(0xFFC9D6EE),
+                                color = WarmGlassTokens.PeachLight,
                                 lineHeight = 16.sp
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -386,7 +389,7 @@ fun UserProfileScreen(
                                         Toast.makeText(context, "Profile link copied", Toast.LENGTH_SHORT).show()
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2F8DFF)),
+                                    colors = ButtonDefaults.buttonColors(containerColor = WarmGlassTokens.CoralDeep),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp))
@@ -401,8 +404,8 @@ fun UserProfileScreen(
                                         }, "Share profile"))
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF8CCBFF).copy(alpha = .5f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF8CCBFF)),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.PinkSoft.copy(alpha = .5f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WarmGlassTokens.PinkPale),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
@@ -420,8 +423,9 @@ fun UserProfileScreen(
             item(key = "metrics") {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(26.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .52f))
+                    shape = RoundedCornerShape(WarmGlassTokens.CornerCard),
+                    colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)
                 ) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
                         PremiumMetric(liveUser.friends.size.toString(), "Friends", Modifier.weight(1f))
@@ -438,22 +442,22 @@ fun UserProfileScreen(
             if (!isMe) item(key = "actions") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Button(onClick = { viewModel.toggleFollow(liveUser) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp)) {
+                        Button(onClick = { viewModel.toggleFollow(liveUser) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(WarmGlassTokens.CornerTile), colors = ButtonDefaults.buttonColors(containerColor = WarmGlassTokens.CoralDeep)) {
                             Icon(if (isFollowing) Icons.Outlined.PersonRemove else Icons.Outlined.PersonAdd, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text(if (isFollowing) "Following" else "Follow")
                         }
                         if (isFriend) {
-                            OutlinedButton(onClick = onMessage, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp)) {
+                            OutlinedButton(onClick = onMessage, modifier = Modifier.weight(1f), shape = RoundedCornerShape(WarmGlassTokens.CornerTile)) {
                                 Icon(Icons.Outlined.ChatBubbleOutline, null); Spacer(Modifier.width(6.dp)); Text(tr("Message"))
                             }
                         } else if (isRequested) {
                             OutlinedButton(
                                 onClick = { viewModel.cancelFriendRequest(liveUser.uid) { Toast.makeText(context, if (it) "Request cancelled" else "Could not cancel", Toast.LENGTH_SHORT).show() } },
-                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp)
+                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(WarmGlassTokens.CornerTile)
                             ) { Text(tr("Requested")) }
                         } else {
                             OutlinedButton(
                                 onClick = { viewModel.sendFriendRequest(liveUser) { _, message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() } },
-                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp)
+                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(WarmGlassTokens.CornerTile)
                             ) { Icon(Icons.Outlined.PersonAdd, null); Spacer(Modifier.width(5.dp)); Text(tr("Add friend")) }
                         }
                     }
@@ -462,7 +466,7 @@ fun UserProfileScreen(
                         // request. The button says so; the request flow still applies
                         // to non-admin strangers.
                         val isAdminProfile = liveUser.role == "admin"
-                        OutlinedButton(onClick = onMessage, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                        OutlinedButton(onClick = onMessage, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(WarmGlassTokens.CornerTile)) {
                             Icon(if (isAdminProfile) Icons.Outlined.ChatBubbleOutline else Icons.Outlined.MarkUnreadChatAlt, null); Spacer(Modifier.width(7.dp)); Text(if (isAdminProfile) tr("Message admin") else tr("Send message request"))
                         }
                     }
@@ -475,7 +479,7 @@ fun UserProfileScreen(
             }
 
             item(key = "about") {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(26.dp)) {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(WarmGlassTokens.CornerCard), colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong), border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                         Text(tr("About"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                         ProfileInfoRow(Icons.Outlined.Cake, if (liveUser.dob.isBlank()) "Birthday not shared" else "Born ${liveUser.dob}")
@@ -493,7 +497,7 @@ fun UserProfileScreen(
             }
             if (userPosts.isEmpty()) {
                 item {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(26.dp)) {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(WarmGlassTokens.CornerCard), colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong), border = androidx.compose.foundation.BorderStroke(1.dp, WarmGlassTokens.GlassBorder)) {
                         Column(Modifier.fillMaxWidth().height(180.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Icon(Icons.Outlined.Article, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = .55f))
                             Spacer(Modifier.height(8.dp)); Text(tr("No posts yet"), fontWeight = FontWeight.Bold)

@@ -288,6 +288,8 @@ fun HomeScreen(
     var showFilterMenu by remember { mutableStateOf(false) }
     var feedFilter by rememberSaveable { mutableStateOf("All Posts") }
     var showAnalytics by remember { mutableStateOf(false) }
+    // v7.3 Home dashboard: full-screen "Today's activity" detail overlay.
+    var showTodayActivity by rememberSaveable { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
     var showActivityCenter by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
@@ -843,6 +845,14 @@ fun HomeScreen(
                             .take(10)
                     }
                     val postIds = remember(visibleFeedPosts) { visibleFeedPosts.map { it.id }.toSet() }
+                    // v7.3 Home dashboard (Nuvie style): every number comes from
+                    // real on-device data — see ActivityStats.rememberTodayStats.
+                    val todayStats = ActivityStats.rememberTodayStats(
+                        myUid = currentUser?.uid.orEmpty(),
+                        groupIds = groups.map { it.id }
+                    )
+                    val conversationOrderHome by viewModel.conversationOrder.collectAsState()
+                    val latestReelPost = remember(posts) { posts.filter { it.isReel }.maxByOrNull { it.timestamp } }
                     val activeFeedPostId by remember(feedState, postIds) {
                         derivedStateOf {
                             val center = (feedState.layoutInfo.viewportStartOffset + feedState.layoutInfo.viewportEndOffset) / 2
@@ -861,12 +871,39 @@ fun HomeScreen(
                     }
                     // One continuous list: stories/composer/filters naturally collapse while scrolling
                     // and return when the user reaches the top, leaving maximum room for media.
+                    // v7.3: the warm Nuvie gradient sits behind the whole home feed so the
+                    // glass dashboard cards read as glass.
+                    Box(Modifier.fillMaxSize().background(warmBackgroundBrush(context))) {
                     LazyColumn(
                         state = feedState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // v7.3 Home dashboard (Nuvie style) — greeting, activity ring,
+                        // Today card, 2x2 tiles and breakdown; then real-only suggestions.
+                        item(key = "home_dashboard") {
+                            HomeDashboardSection(
+                                stats = todayStats,
+                                displayName = currentUser?.name.orEmpty(),
+                                unreadCount = unreadCounts.values.sum(),
+                                onOpenToday = { showTodayActivity = true },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, top = 6.dp)
+                            )
+                        }
+                        item(key = "smart_suggestions") {
+                            SmartSuggestionsRow(
+                                users = allUsers,
+                                unreadCounts = unreadCounts,
+                                conversationOrder = conversationOrderHome,
+                                latestReel = latestReelPost,
+                                hasConversations = conversationUserIds.isNotEmpty(),
+                                onUserSelected = onUserSelected,
+                                onOpenReel = { postId -> viewModel.openReel(postId) },
+                                onOpenChats = { viewModel.setCurrentTab(1) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         if (storyPlaybackQueue.isNotEmpty()) item(key = "stories") {
                             StoriesHorizontalSection(
                                 viewModel = viewModel,
@@ -1001,6 +1038,15 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    }
+                    // v7.3: full-screen "Today's activity" detail over the home feed.
+                    if (showTodayActivity) {
+                        TodayActivityScreen(
+                            stats = todayStats,
+                            displayName = currentUser?.name.orEmpty(),
+                            onBack = { showTodayActivity = false }
+                        )
+                    }
                     }
                 }
                 1 -> {
@@ -1984,6 +2030,8 @@ fun HomeScreen(
                         if (settingsPage == "backgrounds") {
                         val defaultChatTheme by ChatPreferences.defaultChatTheme.collectAsState()
                         val backgroundImages by viewModel.chatBackgroundImages.collectAsState()
+                        WallpaperPickerCard(modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(16.dp))
                         Text("Pick the default background for your chats. Any chat can still use its own theme from the chat menu, Chat theme.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
                         ChatThemeGallery(
                             selected = defaultChatTheme,
@@ -3672,7 +3720,9 @@ fun FullScreenStoryViewer(
                         )
                         else -> Box(
                             Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary, Color(0xFF111327)))
+                                // v7.3 warm glass: text stories sit on the warm
+                                // peach -> coral -> pink gradient, matching the composer preview.
+                                Brush.verticalGradient(listOf(WarmGlassTokens.Coral, WarmGlassTokens.Pink, WarmGlassTokens.VioletDeep))
                             ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -3808,8 +3858,8 @@ fun FullScreenStoryViewer(
                     if (story.audioUrl.isNotBlank() || story.audioTitle.isNotBlank()) {
                         Surface(
                             onClick = { showMusicDetails = true },
-                            color = Color.White.copy(alpha = .14f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = .20f)),
+                            color = WarmGlassTokens.Coral.copy(alpha = .32f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = .35f)),
                             shape = CircleShape
                         ) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3827,8 +3877,8 @@ fun FullScreenStoryViewer(
                         listOf("👍", "❤️", "😂", "😮", "😢", "💖✨").forEach { emoji ->
                             Surface(
                                 onClick = { onReact(story, emoji) },
-                                color = Color.White.copy(alpha = .13f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = .18f)),
+                                color = WarmGlassTokens.Coral.copy(alpha = .28f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = .30f)),
                                 shape = CircleShape
                             ) {
                                 Text(emoji, fontSize = 18.sp, modifier = Modifier.padding(9.dp))
@@ -3967,17 +4017,19 @@ fun ReelsFeedScreen(
             .sortedWith(compareByDescending<Post> { it.timestamp }.thenBy { it.id }) + onlineReels
     }
     if (reels.isEmpty()) {
-        Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // v7.3 warm glass: the empty reels state sits on the warm gradient
+        // (the wallpaper the user picked) instead of plain black.
+        Column(Modifier.fillMaxSize().background(warmBackgroundBrush(context)).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
-                Text(tr("Reels"), color = Color.White, fontWeight = FontWeight.Black, fontSize = 27.sp, modifier = Modifier.weight(1f))
-                IconButton(onClick = onCreateReel) { Icon(Icons.Default.Add, "Create reel", tint = Color.White) }
+                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, "Back", tint = WarmGlassTokens.Ink) }
+                Text(tr("Reels"), color = WarmGlassTokens.Ink, fontWeight = FontWeight.Black, fontSize = 27.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCreateReel) { Icon(Icons.Default.Add, "Create reel", tint = WarmGlassTokens.Ink) }
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(12.dp)); Text(tr("No reels yet"), color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Create a reel or switch feed.", color = Color.White.copy(.65f), textAlign = TextAlign.Center)
-                Spacer(Modifier.height(12.dp)); Button(onClick = onCreateReel) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(6.dp)); Text(tr("Create Reel")) }
+                Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(72.dp), tint = WarmGlassTokens.CoralDeep)
+                Spacer(Modifier.height(12.dp)); Text(tr("No reels yet"), color = WarmGlassTokens.Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Create a reel or switch feed.", color = WarmGlassTokens.InkSoft, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(12.dp)); Button(onClick = onCreateReel, shape = RoundedCornerShape(WarmGlassTokens.CornerPill), colors = ButtonDefaults.buttonColors(containerColor = WarmGlassTokens.CoralDeep)) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(6.dp)); Text(tr("Create Reel")) }
             }
         }
         return
@@ -4006,12 +4058,13 @@ fun ReelsFeedScreen(
         }
         IconButton(
             onClick = onClose,
-            modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.statusBars).padding(10.dp).background(Color.Black.copy(.28f), CircleShape)
+            modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.statusBars).padding(10.dp).background(Color(0xFF2B1A1E).copy(.45f), CircleShape).border(1.dp, Color.White.copy(.30f), CircleShape)
         ) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
         if (savedReels.isNotEmpty()) {
             Surface(
                 onClick = { showSavedReels = true },
-                color = Color.Black.copy(.45f), shape = CircleShape,
+                color = Color(0xFF2B1A1E).copy(.55f), shape = CircleShape,
+                border = BorderStroke(1.dp, Color.White.copy(.30f)),
                 modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(10.dp)
             ) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4053,7 +4106,8 @@ private fun SavedReelsDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-            color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(0.dp)
+            // v7.3 warm glass: the offline shelf sits on the warm cream surface.
+            color = WarmGlassTokens.Cream, shape = RoundedCornerShape(0.dp)
         ) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4069,10 +4123,15 @@ private fun SavedReelsDialog(
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(saved, key = { it.id }) { post ->
-                            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().clickable { onPlay(saved.indexOf(post)) }) {
+                            Card(
+                                shape = RoundedCornerShape(WarmGlassTokens.CornerTile),
+                                colors = CardDefaults.cardColors(containerColor = WarmGlassTokens.GlassSurfaceStrong),
+                                border = BorderStroke(1.dp, WarmGlassTokens.GlassBorder),
+                                modifier = Modifier.fillMaxWidth().clickable { onPlay(saved.indexOf(post)) }
+                            ) {
                                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(WarmGlassTokens.TilePeach), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = WarmGlassTokens.CoralDeep)
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
@@ -4203,7 +4262,7 @@ private fun ImmersiveVideoPage(
         ) {
             IconButton(
                 onClick = { isPaused = false },
-                modifier = Modifier.size(68.dp).background(Color.Black.copy(alpha = .48f), CircleShape)
+                modifier = Modifier.size(68.dp).background(Color(0xFF2B1A1E).copy(alpha = .55f), CircleShape).border(1.dp, Color.White.copy(.30f), CircleShape)
             ) { Icon(Icons.Default.PlayArrow, "Resume video", tint = Color.White, modifier = Modifier.size(38.dp)) }
         }
         Box(
@@ -4223,7 +4282,7 @@ private fun ImmersiveVideoPage(
                         modifier = Modifier.size(44.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape).clickable { onProfileSelected(person) }
                     )
                     if (person.uid != currentUser?.uid && !isFriend) {
-                        Box(Modifier.offset(y = 7.dp).size(18.dp).clip(CircleShape).background(Color(0xFFFF315F)).clickable { if (requested) viewModel.cancelFriendRequest(person.uid) else viewModel.sendFriendRequest(person) }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.offset(y = 7.dp).size(18.dp).clip(CircleShape).background(WarmGlassTokens.CoralDeep).clickable { if (requested) viewModel.cancelFriendRequest(person.uid) else viewModel.sendFriendRequest(person) }, contentAlignment = Alignment.Center) {
                             Icon(if (requested) Icons.Default.Check else Icons.Default.Add, "Follow", tint = Color.White, modifier = Modifier.size(13.dp))
                         }
                     }
@@ -4271,7 +4330,7 @@ private fun ImmersiveVideoPage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.clickable { showDescription = true }
             )
-            if (post.tags.isNotEmpty()) Text(post.tags.joinToString(" ") { "#$it" }, color = Color(0xFFB9A8FF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (post.tags.isNotEmpty()) Text(post.tags.joinToString(" ") { "#$it" }, color = WarmGlassTokens.PinkPale, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -4434,7 +4493,8 @@ private fun AnimatedGlobalNotice(title: String, body: String, onDismiss: () -> U
 @Composable
 private fun ReelSideAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color = Color.White, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        IconButton(onClick = onClick, modifier = Modifier.size(42.dp).background(Color.Black.copy(.30f), CircleShape)) {
+        // v7.3 warm glass: warm dark glass pill with a bright rim over the video.
+        IconButton(onClick = onClick, modifier = Modifier.size(42.dp).background(Color(0xFF2B1A1E).copy(.42f), CircleShape).border(1.dp, Color.White.copy(.28f), CircleShape)) {
             Icon(icon, label, tint = tint, modifier = Modifier.size(23.dp))
         }
         Text(label, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
@@ -4792,10 +4852,11 @@ fun StoriesHorizontalSection(
                 ) {
                     Box(
                         modifier = Modifier.size(68.dp).clip(CircleShape)
-                            .border(3.dp, MaterialTheme.colorScheme.primary.copy(alpha = .55f), CircleShape),
+                            .background(WarmGlassTokens.Peach.copy(alpha = .55f), CircleShape)
+                            .border(3.dp, warmAccentBrush, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Add, "Add story", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                        Icon(Icons.Default.Add, "Add story", tint = WarmGlassTokens.CoralDeep, modifier = Modifier.size(28.dp))
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(tr("Add story"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4815,6 +4876,15 @@ fun StoriesHorizontalSection(
                 else -> StoryRingState.SEEN
             }
             val owner = users.find { it.uid == story.senderId }
+            // v7.3 warm glass: the strip rings pop in with a short scale-in so the
+            // strip feels alive; the ring colours below are the warm language.
+            var ringEntered by remember { mutableStateOf(false) }
+            val ringScale by animateFloatAsState(
+                if (ringEntered) 1f else 0.82f,
+                tween(450, easing = FastOutSlowInEasing),
+                label = "story_ring_entry"
+            )
+            LaunchedEffect(Unit) { ringEntered = true }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.width(82.dp).combinedClickable(
@@ -4835,10 +4905,12 @@ fun StoriesHorizontalSection(
             ) {
                 Box(
                     modifier = Modifier.size(68.dp).clip(CircleShape)
+                        .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
                         .border(
                             width = if (ringState == StoryRingState.SEEN) 2.dp else 3.dp,
                             brush = when (ringState) {
-                                StoryRingState.UNSEEN -> Brush.sweepGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.primary))
+                                // v7.3 warm glass: unseen = warm coral -> pink -> violet sweep.
+                                StoryRingState.UNSEEN -> Brush.sweepGradient(listOf(WarmGlassTokens.Coral, WarmGlassTokens.Pink, WarmGlassTokens.Violet, WarmGlassTokens.Coral))
                                 StoryRingState.SEEN -> Brush.linearGradient(listOf(Color.Gray.copy(alpha = .55f), Color.Gray.copy(alpha = .35f)))
                                 else -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
                             },
@@ -4852,7 +4924,7 @@ fun StoriesHorizontalSection(
                         modifier = Modifier.size(60.dp).clip(CircleShape)
                     )
                     if (group.size > 1) {
-                        Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.align(Alignment.TopEnd)) {
+                        Surface(color = WarmGlassTokens.CoralDeep, shape = CircleShape, modifier = Modifier.align(Alignment.TopEnd)) {
                             Text(group.size.toString(), color = MaterialTheme.colorScheme.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                         }
                     }
@@ -4868,7 +4940,7 @@ fun StoriesHorizontalSection(
                     if (ringState == StoryRingState.MINE) {
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(WarmGlassTokens.CoralDeep)
                                 .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
                             contentAlignment = Alignment.Center
                         ) { Icon(Icons.Default.Add, "Add to your story", tint = Color.White, modifier = Modifier.size(13.dp)) }

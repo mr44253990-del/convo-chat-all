@@ -36,6 +36,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -162,6 +163,11 @@ fun ChatScreen(
     var messageText by remember(recipient.uid) {
         mutableStateOf(chatDraftPrefs.getString("draft_${recipient.uid}", "") ?: "")
     }
+    // v7.3 warm glass skin: the composer rim glows warm pink while focused.
+    var composerFocused by remember { mutableStateOf(false) }
+    val composerFocusBorder by animateColorAsState(
+        warmComposerBorder(composerFocused), tween(250), label = "composer_focus"
+    )
     if (showExpandedComposer) ExpandedComposerDialog(messageText, "Message to ${recipient.name.substringBefore(' ')}", onText = { messageText = it }, onDismiss = { showExpandedComposer = false })
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showAiWrite by remember { mutableStateOf(false) }
@@ -783,12 +789,11 @@ fun ChatScreen(
     val chatImageBackground = remember(chatTheme) { chatTheme.chatImageUrlOrNull() }
     val chatThemeSpec = remember(chatTheme) { ChatThemeCatalog.find(chatTheme)?.takeIf { !it.adaptive } }
     val barColors = chatBarColors(chatThemeSpec, chatImageBackground != null)
-    val chatGradientBg = chatThemeSpec?.brush
-        ?: Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, ConvoPinkGlass.Pink.copy(alpha = .10f), MaterialTheme.colorScheme.surfaceVariant))
-    // v7.2 black + pink skin: with no theme chosen, the chat accent is hot pink.
+    val chatGradientBg = chatThemeSpec?.brush ?: warmBackgroundBrush(context)
+    // v7.3 warm glass skin: with no theme chosen, the chat accent is warm pink.
     // A picked theme's accent — or the app primary over a photo background — still wins.
-    val composerAccent = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else ConvoPinkGlass.Pink
-    val bubbleAccent: Color? = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else ConvoPinkGlass.Pink
+    val composerAccent = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else WarmGlassTokens.Pink
+    val bubbleAccent: Color? = chatThemeSpec?.accent ?: if (chatImageBackground != null) MaterialTheme.colorScheme.primary else WarmGlassTokens.Pink
 
     if (showThemePicker) {
         val premiumActive = currentUser?.isPremium == true && (currentUser?.premiumPlan == "lifetime" || (currentUser?.premiumUntil ?: 0L) > System.currentTimeMillis())
@@ -1590,11 +1595,12 @@ fun ChatScreen(
                     .then(ChatWindowInsets.composerPadding())
                     .glassmorphic(
                         isDark = isDark,
-                        // v7.2 black + pink skin: with no scene theme, the composer is a
-                        // near-black glass slab with a faint pink rim instead of plain surface.
-                        backgroundColor = barColors?.container ?: if (isDark) Color(0xFF140A16).copy(alpha = .82f) else null,
-                        borderColor = barColors?.border ?: if (isDark) ConvoPinkGlass.Pink.copy(alpha = .32f) else null,
-                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                        // v7.3 warm glass skin: with no scene theme, the composer is a
+                        // warm glass slab (warm white in light, warm plum in dark) with
+                        // a warm pink rim that glows while the field is focused.
+                        backgroundColor = barColors?.container ?: warmComposerBackground(isDark),
+                        borderColor = barColors?.border ?: composerFocusBorder,
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                     )
             ) {
                 val composerLocked = !conversationAccepted || requestPending || fileUploading || isDictating
@@ -1674,16 +1680,17 @@ fun ChatScreen(
                             placeholder = { Text(if (requestPending) tr("Waiting for confirmation…") else tr("Type a message…"), color = (barColors?.content ?: MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.6f)) },
                             modifier = Modifier
                                 .weight(1f)
+                                .onFocusChanged { composerFocused = it.isFocused }
                                 .testTag("chat_input_text_field"),
                             maxLines = 5,
                             shape = RoundedCornerShape(26.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = barColors?.content ?: MaterialTheme.colorScheme.onSurface,
                                 unfocusedTextColor = barColors?.content ?: MaterialTheme.colorScheme.onSurface,
-                                focusedBorderColor = composerAccent.copy(alpha = .7f),
-                                unfocusedBorderColor = barColors?.border ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-                                focusedContainerColor = barColors?.container ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
-                                unfocusedContainerColor = barColors?.container ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                                focusedBorderColor = composerAccent.copy(alpha = .85f),
+                                unfocusedBorderColor = barColors?.border ?: WarmGlassTokens.Pink.copy(alpha = .18f),
+                                focusedContainerColor = barColors?.container ?: warmComposerFieldContainer(isDark, focused = true),
+                                unfocusedContainerColor = barColors?.container ?: warmComposerFieldContainer(isDark, focused = false),
                                 cursorColor = composerAccent
                             )
                         )
@@ -1723,7 +1730,9 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(composerAccent, composerAccent.copy(alpha = .78f))))
+                                    // v7.3: warm coral -> pink -> violet gradient on the
+                                    // default skin; a picked theme accent keeps its own.
+                                    .background(warmSendBrush(chatThemeSpec != null || chatImageBackground != null, composerAccent))
                                     .testTag("chat_send_button")
                             ) {
                                 Icon(

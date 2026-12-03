@@ -16,7 +16,6 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,56 +27,56 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Liquid-glass card: theme-tinted gradient with a bright glass rim. */
+/** Warm liquid-glass card (v7.3): translucent white over the warm gradient with a
+ * bright glass rim and a warm accent edge. Same signature as before — every
+ * settings page that used [liquidCard] picks the warm look up unchanged. */
 @Composable
 fun Modifier.liquidCard(
-    accent: Color = MaterialTheme.colorScheme.primary,
-    shape: Shape = RoundedCornerShape(26.dp)
+    accent: Color = WarmGlassTokens.Coral,
+    shape: Shape = RoundedCornerShape(WarmGlassTokens.CornerCard)
 ): Modifier {
-    val scheme = MaterialTheme.colorScheme
-    val dark = scheme.background.luminance() < .5f
     return this
         .clip(shape)
-        .background(
-            Brush.linearGradient(
-                listOf(
-                    accent.copy(alpha = if (dark) .20f else .12f),
-                    scheme.surface.copy(alpha = if (dark) .86f else .92f),
-                    scheme.tertiary.copy(alpha = if (dark) .12f else .08f)
-                )
-            )
-        )
+        .background(WarmGlassTokens.GlassSurface, shape)
         .border(
             1.dp,
-            Brush.linearGradient(listOf(Color.White.copy(alpha = if (dark) .20f else .95f), accent.copy(alpha = .35f), Color.White.copy(alpha = .05f))),
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = .95f),
+                    accent.copy(alpha = .45f),
+                    WarmGlassTokens.PinkSoft.copy(alpha = .35f),
+                    Color.White.copy(alpha = .10f)
+                )
+            ),
             shape
         )
 }
 
-/** Per-page colors and icon used by [SettingsPageHero]. */
+/** Per-page colors and icon used by [SettingsPageHero] — v7.3: every page's
+ * hero is a warm peach / coral / pink gradient from the Nuvie reference,
+ * with a violet note where the old palette had one. */
 private data class PageStyle(val colors: List<Color>, val icon: ImageVector)
 
 private fun pageStyle(page: String): PageStyle = when (page) {
-    "profile" -> PageStyle(listOf(Color(0xFF637BFF), Color(0xFF8B5CF6), Color(0xFFE755B6)), Icons.Outlined.Person)
-    "theme" -> PageStyle(listOf(Color(0xFF765BFF), Color(0xFFB06BFF), Color(0xFFFF8CC6)), Icons.Outlined.Palette)
-    "call" -> PageStyle(listOf(Color(0xFF0FB5C9), Color(0xFF2F80ED), Color(0xFF7B61FF)), Icons.Outlined.Call)
-    "chat" -> PageStyle(listOf(Color(0xFF12B886), Color(0xFF0E9F75), Color(0xFF3BC9DB)), Icons.Outlined.Forum)
-    "bubbles" -> PageStyle(listOf(Color(0xFFA66BFF), Color(0xFF6E8BFF), Color(0xFF00D9E8)), Icons.Outlined.ChatBubbleOutline)
+    "profile" -> PageStyle(listOf(Color(0xFFFF8A6B), Color(0xFFFF2E88), Color(0xFFB388FF)), Icons.Outlined.Person)
+    "theme" -> PageStyle(listOf(Color(0xFFFFB86B), Color(0xFFFF5CA8), Color(0xFFB388FF)), Icons.Outlined.Palette)
+    "call" -> PageStyle(listOf(Color(0xFFFFC27A), Color(0xFFFF8A6B), Color(0xFFFF2E88)), Icons.Outlined.Call)
+    "chat" -> PageStyle(listOf(Color(0xFFFF9EBB), Color(0xFFFF5CA8), Color(0xFF7C4DFF)), Icons.Outlined.Forum)
+    "bubbles" -> PageStyle(listOf(Color(0xFFFFB3C8), Color(0xFFFF5CA8), Color(0xFFB388FF)), Icons.Outlined.ChatBubbleOutline)
     "sounds" -> PageStyle(listOf(Color(0xFFFF8A5B), Color(0xFFE5674B), Color(0xFFFFB86B)), Icons.Outlined.MusicNote)
-    "backgrounds" -> PageStyle(listOf(Color(0xFF8B62D9), Color(0xFFFF5FAE), Color(0xFFFFC27A)), Icons.Outlined.Wallpaper)
-    "privacy" -> PageStyle(listOf(Color(0xFF3287D5), Color(0xFF2D5BD8), Color(0xFF6C63FF)), Icons.Outlined.Security)
-    "notifications" -> PageStyle(listOf(Color(0xFFFFB020), Color(0xFFE79024), Color(0xFFFF6B6B)), Icons.Outlined.NotificationsActive)
-    "viewers" -> PageStyle(listOf(Color(0xFFD18B12), Color(0xFFFFC233), Color(0xFFFF8A5B)), Icons.Outlined.Visibility)
-    "devices" -> PageStyle(listOf(Color(0xFF397BCC), Color(0xFF4FACFE), Color(0xFF00F2FE)), Icons.Outlined.Devices)
-    "blocked" -> PageStyle(listOf(Color(0xFF718096), Color(0xFF4A5568), Color(0xFFE53E3E)), Icons.Outlined.Block)
-    else -> PageStyle(listOf(Color(0xFF637BFF), Color(0xFF8B5CF6), Color(0xFFE755B6)), Icons.Outlined.Settings)
+    "backgrounds" -> PageStyle(listOf(Color(0xFFB388FF), Color(0xFFFF5FAE), Color(0xFFFFC27A)), Icons.Outlined.Wallpaper)
+    "privacy" -> PageStyle(listOf(Color(0xFFFF8A9B), Color(0xFFFF2E88), Color(0xFF7C4DFF)), Icons.Outlined.Security)
+    "notifications" -> PageStyle(listOf(Color(0xFFFFB020), Color(0xFFFF8A5B), Color(0xFFFF6B6B)), Icons.Outlined.NotificationsActive)
+    "viewers" -> PageStyle(listOf(Color(0xFFFFC233), Color(0xFFFF8A5B), Color(0xFFFF5CA8)), Icons.Outlined.Visibility)
+    "devices" -> PageStyle(listOf(Color(0xFFFF8A6B), Color(0xFFFF5CA8), Color(0xFFB388FF)), Icons.Outlined.Devices)
+    "blocked" -> PageStyle(listOf(Color(0xFFB07A6B), Color(0xFF6B4A52), Color(0xFFE53E3E)), Icons.Outlined.Block)
+    else -> PageStyle(listOf(Color(0xFFFF8A6B), Color(0xFFFF2E88), Color(0xFFB388FF)), Icons.Outlined.Settings)
 }
 
 /** Colorful animated header shown at the top of every settings page. */
@@ -118,5 +117,6 @@ fun SettingsPageHero(page: String, title: String, subtitle: String, onBack: () -
     }
 }
 
-/** Gradient ring used around profile photos in settings. */
-val ProfileRingBrush: Brush = Brush.sweepGradient(listOf(Color(0xFF637BFF), Color(0xFFE755B6), Color(0xFFFFB86B), Color(0xFF3BC9DB), Color(0xFF637BFF)))
+/** Gradient ring used around profile photos in settings — v7.3 warm sweep:
+ * coral -> pink -> peach -> violet, matching the warm story ring. */
+val ProfileRingBrush: Brush = Brush.sweepGradient(listOf(WarmGlassTokens.Coral, WarmGlassTokens.Pink, WarmGlassTokens.Peach, WarmGlassTokens.Violet, WarmGlassTokens.Coral))

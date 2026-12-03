@@ -17,11 +17,13 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -99,18 +101,25 @@ fun TextStoryDialog(
                         supportingText = { Text("${text.length}/$MAX_TEXT_STORY_CHARS") },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3,
-                        maxLines = 5
+                        maxLines = 5,
+                        shape = RoundedCornerShape(WarmGlassTokens.CornerTile),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = WarmGlassTokens.Coral,
+                            unfocusedBorderColor = WarmGlassTokens.Coral.copy(alpha = .35f),
+                            cursorColor = WarmGlassTokens.CoralDeep
+                        )
                     )
                     // Live preview, rendered exactly like the story viewer does
-                    // for a text-only story (gradient background, centred text).
+                    // for a text-only story (warm peach -> coral -> pink gradient,
+                    // centred text) — v7.3 warm glass.
                     if (text.isNotBlank()) {
                         Box(
                             Modifier.fillMaxWidth().height(170.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(MaterialTheme.colorScheme.primary, Color(0xFF111327))
+                                        listOf(WarmGlassTokens.Coral, WarmGlassTokens.Pink, WarmGlassTokens.VioletDeep)
                                     ),
-                                    shape = MaterialTheme.shapes.large
+                                    shape = RoundedCornerShape(WarmGlassTokens.CornerCard)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -179,7 +188,13 @@ fun TextStoryDialog(
             confirmButton = {
                 Button(
                     onClick = { onPublish(text.trim(), track, stickers) },
-                    enabled = text.isNotBlank()
+                    enabled = text.isNotBlank(),
+                    shape = RoundedCornerShape(WarmGlassTokens.CornerPill),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WarmGlassTokens.CoralDeep,
+                        contentColor = Color.White,
+                        disabledContainerColor = WarmGlassTokens.Coral.copy(alpha = .35f)
+                    )
                 ) {
                     Icon(Icons.Default.TextFields, null)
                     Spacer(Modifier.width(6.dp))
