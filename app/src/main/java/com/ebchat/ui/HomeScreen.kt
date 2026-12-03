@@ -888,7 +888,7 @@ fun HomeScreen(
                                 displayName = currentUser?.name.orEmpty(),
                                 unreadCount = unreadCounts.values.sum(),
                                 onOpenToday = { showTodayActivity = true },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, top = 6.dp)
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, end = 16.dp)
                             )
                         }
                         item(key = "smart_suggestions") {
